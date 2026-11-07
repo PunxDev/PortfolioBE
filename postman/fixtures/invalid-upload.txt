@@ -1,0 +1,1 @@
+This file is neither markdown nor an image. The collection uses it to test upload validation.
