@@ -1,9 +1,11 @@
-package store
+package store_test
 
 import (
 	"context"
-	"path/filepath"
 	"testing"
+
+	"portfolio/internal/store"
+	"portfolio/internal/storetest"
 )
 
 func TestSlugify(t *testing.T) {
@@ -17,16 +19,16 @@ func TestSlugify(t *testing.T) {
 		"!!!":           "",
 	}
 	for in, want := range cases {
-		if got := Slugify(in); got != want {
-			t.Errorf("Slugify(%q) = %q, want %q", in, got, want)
+		if got := store.Slugify(in); got != want {
+			t.Errorf("store.Slugify(%q) = %q, want %q", in, got, want)
 		}
 	}
 }
 
 func TestReopenKeepsDataAndSkipsMigrations(t *testing.T) {
 	ctx := context.Background()
-	path := filepath.Join(t.TempDir(), "nested", "db.sqlite")
-	s, err := Open(ctx, path)
+	url := storetest.URL(t)
+	s, err := store.Open(ctx, url)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -34,7 +36,7 @@ func TestReopenKeepsDataAndSkipsMigrations(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.Close()
-	s, err = Open(ctx, path)
+	s, err = store.Open(ctx, url)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -42,7 +44,7 @@ func TestReopenKeepsDataAndSkipsMigrations(t *testing.T) {
 	if v, err := s.GetSetting(ctx, "k"); err != nil || v != "v" {
 		t.Fatalf("v=%q err=%v", v, err)
 	}
-	if _, err := s.GetSetting(ctx, "missing"); err != ErrNotFound {
+	if _, err := s.GetSetting(ctx, "missing"); err != store.ErrNotFound {
 		t.Fatalf("err = %v", err)
 	}
 }

@@ -15,6 +15,7 @@ import (
 	"github.com/labstack/echo/v4/middleware"
 
 	"portfolio/internal/hardcover"
+	"portfolio/internal/photos"
 	"portfolio/internal/spotify"
 	"portfolio/internal/store"
 )
@@ -22,7 +23,7 @@ import (
 type Deps struct {
 	Store       *store.Store
 	AdminKey    string
-	UploadDir   string
+	Photos      *photos.Store
 	MaxUploadMB int64
 	CORSOrigins []string
 	Spotify     *spotify.Client   // nil when not configured
@@ -56,7 +57,8 @@ func New(d Deps) *echo.Echo {
 	}
 
 	e.GET("/healthz", s.health)
-	e.Static("/uploads", d.UploadDir)
+	e.GET("/uploads/:file", s.servePhoto)
+	e.HEAD("/uploads/:file", s.servePhoto)
 
 	pub := e.Group("/api")
 	pub.GET("/posts", s.listPosts)

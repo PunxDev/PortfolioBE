@@ -1,19 +1,21 @@
 package api
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
 	"io"
 	"mime/multipart"
 	"net/http"
-	"os"
-	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/labstack/echo/v4"
 
+	"portfolio/internal/photos"
 	"portfolio/internal/store"
 )
 
@@ -24,6 +26,11 @@ var photoExtensions = map[string]string{
 	"image/gif":  ".gif",
 	"image/webp": ".webp",
 }
+
+// photoName matches the names savePhoto generates, and nothing else.
+var photoName = regexp.MustCompile(`^[0-9a-f]{32}\.(jpg|png|gif|webp)$`)
+
+var photoTypes = map[string]string{".jpg": "image/jpeg", ".png": "image/png", ".gif": "image/gif", ".webp": "image/webp"}
 
 type projectBody struct {
 	Slug        string   `json:"slug"`
@@ -112,13 +119,13 @@ func (s *server) createProject(c echo.Context) error {
 			return badRequest("could not derive a slug from the name; provide one")
 		}
 	}
-	filename, err := s.savePhoto(fh)
+	filename, err := s.savePhoto(c.Request().Context(), fh)
 	if err != nil {
 		return err
 	}
 	project, err := s.Store.CreateProject(c.Request().Context(), in, filename)
 	if err != nil {
-		s.removePhoto(filename)
+		s.removePhoto(c.Request().Context(), filename)
 		return storeError(err)
 	}
 	return c.JSON(http.StatusCreated, project)
@@ -154,16 +161,16 @@ func (s *server) replaceProjectPhoto(c echo.Context) error {
 	if err != nil {
 		return badRequest("an image is required in the \"photo\" form field")
 	}
-	filename, err := s.savePhoto(fh)
+	filename, err := s.savePhoto(c.Request().Context(), fh)
 	if err != nil {
 		return err
 	}
 	project, old, err := s.Store.ReplaceProjectPhoto(c.Request().Context(), id, filename)
 	if err != nil {
-		s.removePhoto(filename)
+		s.removePhoto(c.Request().Context(), filename)
 		return storeError(err)
 	}
-	s.removePhoto(old)
+	s.removePhoto(c.Request().Context(), old)
 	return c.JSON(http.StatusOK, project)
 }
 
@@ -176,13 +183,13 @@ func (s *server) deleteProject(c echo.Context) error {
 	if err != nil {
 		return storeError(err)
 	}
-	s.removePhoto(filename)
+	s.removePhoto(c.Request().Context(), filename)
 	return c.NoContent(http.StatusNoContent)
 }
 
 // savePhoto checks the file's real content type, ignoring the client's claim,
 // and stores it under a random name.
-func (s *server) savePhoto(fh *multipart.FileHeader) (string, error) {
+func (s *server) savePhoto(ctx context.Context, fh *multipart.FileHeader) (string, error) {
 	if fh.Size > s.MaxUploadMB<<20 {
 		return "", echo.NewHTTPError(http.StatusRequestEntityTooLarge, "photo is too large")
 	}
@@ -210,27 +217,55 @@ func (s *server) savePhoto(fh *multipart.FileHeader) (string, error) {
 		return "", err
 	}
 	filename := hex.EncodeToString(random) + ext
-	if err := os.MkdirAll(s.UploadDir, 0o755); err != nil {
-		return "", err
-	}
-	path := filepath.Join(s.UploadDir, filename)
-	dst, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
-	if err != nil {
-		return "", err
-	}
-	_, err = io.Copy(dst, src)
-	if cerr := dst.Close(); err == nil {
-		err = cerr
-	}
-	if err != nil {
-		os.Remove(path)
+	if err := s.Photos.Put(ctx, filename, photoTypes[ext], src, fh.Size); err != nil {
 		return "", err
 	}
 	return filename, nil
 }
 
-func (s *server) removePhoto(filename string) {
-	if err := os.Remove(filepath.Join(s.UploadDir, filename)); err != nil && !errors.Is(err, os.ErrNotExist) {
+// removePhoto deletes a photo that is no longer referenced. It carries on if
+// the request is cancelled, so a dropped connection doesn't leave it behind.
+func (s *server) removePhoto(ctx context.Context, filename string) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+	if err := s.Photos.Delete(ctx, filename); err != nil {
 		s.Logger.Warn("could not remove photo", "file", filename, "error", err)
 	}
+}
+
+// servePhoto streams a photo from object storage. Names are random and never
+// reused, so browsers and CDNs may cache them for good.
+func (s *server) servePhoto(c echo.Context) error {
+	name := c.Param("file")
+	if !photoName.MatchString(name) {
+		return echo.ErrNotFound
+	}
+	ctx := c.Request().Context()
+	var obj photos.Object
+	var err error
+	if c.Request().Method == http.MethodHead {
+		obj, err = s.Photos.Head(ctx, name)
+	} else {
+		obj, err = s.Photos.Get(ctx, name)
+	}
+	if errors.Is(err, photos.ErrNotFound) {
+		return echo.ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	h := c.Response().Header()
+	h.Set("Cache-Control", "public, max-age=31536000, immutable")
+	h.Set(echo.HeaderContentLength, strconv.FormatInt(obj.Size, 10))
+	if obj.ETag != "" {
+		h.Set("ETag", obj.ETag)
+	}
+	// The type comes from the name savePhoto chose, not from stored metadata.
+	ctype := photoTypes[name[strings.LastIndexByte(name, '.'):]]
+	if obj.Body == nil {
+		h.Set(echo.HeaderContentType, ctype)
+		return c.NoContent(http.StatusOK)
+	}
+	defer obj.Body.Close()
+	return c.Stream(http.StatusOK, ctype, obj.Body)
 }

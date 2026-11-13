@@ -13,6 +13,7 @@ import (
 	"portfolio/internal/api"
 	"portfolio/internal/config"
 	"portfolio/internal/hardcover"
+	"portfolio/internal/photos"
 	"portfolio/internal/spotify"
 	"portfolio/internal/store"
 )
@@ -33,16 +34,21 @@ func run(logger *slog.Logger) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	st, err := store.Open(ctx, cfg.DatabasePath)
+	st, err := store.Open(ctx, cfg.DatabaseURL)
 	if err != nil {
 		return err
 	}
 	defer st.Close()
 
+	ph := photos.New(cfg.Photos)
+	if err := ph.Check(ctx); err != nil {
+		return err
+	}
+
 	deps := api.Deps{
 		Store:       st,
 		AdminKey:    cfg.AdminAPIKey,
-		UploadDir:   cfg.UploadDir,
+		Photos:      ph,
 		MaxUploadMB: cfg.MaxUploadMB,
 		CORSOrigins: cfg.CORSOrigins,
 		Logger:      logger,

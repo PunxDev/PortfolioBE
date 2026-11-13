@@ -1,18 +1,26 @@
 # Portfolio back end
 
-JSON API for a personal portfolio site, built with Go, Echo and SQLite. It serves blog posts, projects, skills, work history, and "now listening" and "now reading" widgets.
+JSON API for a personal portfolio site, built with Go, Echo and [Neon](https://neon.tech): PostgreSQL for content, and Neon Object Storage for project photos. It serves blog posts, projects, skills, work history, and "now listening" and "now reading" widgets.
 
 ## Running it
 
 ```sh
-cp .env.example .env        # then set ADMIN_API_KEY
+cp .env.example .env        # then set ADMIN_API_KEY, DATABASE_URL and the storage settings
 set -a; source .env; set +a
 go run ./cmd/server
 ```
 
-The database and uploads are created under `data/`, and migrations run at startup. **Back up `data/`**: it holds all content, the photos and the Spotify token.
+`DATABASE_URL` is a PostgreSQL connection string, and `AWS_ENDPOINT_URL_S3`, `AWS_REGION`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and `PHOTO_BUCKET` point at the photo bucket. For local work, create a `dev` branch in your Neon project and use its database connection string and storage endpoint, so you never write test data to production. The branch starts with a copy of production's content and photos. Step 2 of [deployment_instructions.md](deployment_instructions.md) shows where to find each value. Migrations run at startup, and the server checks it can reach the bucket.
 
-Run the tests with `go test ./...`.
+The server only reads these settings from its environment, never from `~/.aws`, so it can't use your own AWS account by mistake.
+
+Run the tests with `go test ./...`. Photo tests use an in-memory S3 server, so they need no bucket. The store and API tests need a database, and are skipped unless `TEST_DATABASE_URL` is set:
+
+```sh
+TEST_DATABASE_URL='postgresql://...' go test ./...
+```
+
+Each test creates its own schema in that database and drops it afterwards, so **don't point it at production**. A separate Neon branch or a local server is fine.
 
 To host it on a VPS, see [deployment_instructions.md](deployment_instructions.md).
 
@@ -31,7 +39,7 @@ All routes are `GET`.
 | `/api/work` | Work history, current roles first |
 | `/api/now/listening` | Current Spotify track |
 | `/api/now/reading` | Books currently being read on Hardcover |
-| `/uploads/:file` | Project photos, from a project's `photo_url` |
+| `/uploads/:file` | Project photos, from a project's `photo_url`. Fetched from the bucket, and cacheable for a year |
 | `/healthz` | Health check |
 
 A project's `post.path` is the site route of its linked post, for example `/blog/my-post`. The front end needs a matching route. Links to unpublished posts are left out of public responses.
@@ -89,6 +97,8 @@ curl -X POST localhost:8080/api/admin/projects \
 - `PUT /api/admin/projects/:id/photo` replaces the photo (multipart `photo` field).
 - `DELETE /api/admin/projects/:id` deletes the project and its photo.
 
+Replacing or deleting a photo removes it from the bucket for good, and restoring the database in Neon doesn't bring it back.
+
 ### Skills
 
 ```sh
@@ -134,7 +144,7 @@ Dates use `YYYY-MM`, and a `null` `end_date` marks a current role. `description`
 
 **You need to repeat step 3 about every six months**, because Spotify expires refresh tokens six months after authorization. `GET /api/admin/spotify/status` shows the `reauthorize_by` date. When the token expires, the widget reports `available: false` and the server logs an error.
 
-The refresh token is stored unencrypted in the SQLite `settings` table.
+The refresh token is stored unencrypted in the database's `settings` table.
 
 ## Hardcover setup
 
@@ -151,7 +161,7 @@ The `postman/` directory holds a collection covering every route, a local enviro
 3. In Settings > General, set **Working Directory** to this repository's root so the upload files are found.
 4. Start the server, then run the whole collection in order.
 
-A full run creates its own records, tests them and deletes them in the Cleanup folder. If a run stops early, those records stay in the database, and any published ones are public until you delete them, so use a local database for testing.
+A full run creates its own records, tests them and deletes them in the Cleanup folder. If a run stops early, those records stay in the database, and any published ones are public until you delete them, so use a development database, such as a Neon `dev` branch, for testing.
 
 To send a single request, first send the Create request it depends on, which saves the IDs and slugs it needs. The Public API assertions expect the records made by the Admin folders.
 
@@ -169,7 +179,9 @@ npx newman run postman/portfolio-api.postman_collection.json \
 ```
 cmd/server          Entry point
 internal/api        Routes, handlers, admin authentication
-internal/store      SQLite access, migrations, validation
+internal/store      PostgreSQL access, migrations, validation
+internal/storetest  Per-test database schemas
+internal/photos     Photo storage in Neon Object Storage (S3 API)
 internal/spotify    Spotify client and OAuth flow
 internal/hardcover  Hardcover client
 internal/markdown   Markdown rendering

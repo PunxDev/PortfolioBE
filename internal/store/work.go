@@ -35,7 +35,7 @@ func scanWork(row interface{ Scan(...any) error }) (WorkEntry, error) {
 	var w WorkEntry
 	var end sql.NullString
 	if err := row.Scan(&w.ID, &w.Company, &w.Title, &w.Location, &w.CompanyURL, &w.StartDate, &end,
-		&w.DescriptionMD, &w.DescriptionHTML, &w.CreatedAt, &w.UpdatedAt); err != nil {
+		&w.DescriptionMD, &w.DescriptionHTML, textTime{&w.CreatedAt}, textTime{&w.UpdatedAt}); err != nil {
 		return w, err
 	}
 	if end.Valid {
@@ -50,14 +50,11 @@ func (s *Store) CreateWork(ctx context.Context, in WorkInput) (WorkEntry, error)
 	var id int64
 	err := s.inTx(ctx, func(tx *sql.Tx) error {
 		ts := now()
-		res, err := tx.ExecContext(ctx, `INSERT INTO work_history
+		err := tx.QueryRowContext(ctx, `INSERT INTO work_history
 			(company, title, location, company_url, start_date, end_date, description_md, description_html, created_at, updated_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			in.Company, in.Title, in.Location, in.CompanyURL, in.StartDate, in.EndDate, in.DescriptionMD, in.DescriptionHTML, ts, ts)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9) RETURNING id`,
+			in.Company, in.Title, in.Location, in.CompanyURL, in.StartDate, in.EndDate, in.DescriptionMD, in.DescriptionHTML, ts).Scan(&id)
 		if err != nil {
-			return err
-		}
-		if id, err = res.LastInsertId(); err != nil {
 			return err
 		}
 		return setSkillLinks(ctx, tx, "work_skills", "work_id", id, in.Skills)
@@ -70,8 +67,8 @@ func (s *Store) CreateWork(ctx context.Context, in WorkInput) (WorkEntry, error)
 
 func (s *Store) UpdateWork(ctx context.Context, id int64, in WorkInput) (WorkEntry, error) {
 	err := s.inTx(ctx, func(tx *sql.Tx) error {
-		res, err := tx.ExecContext(ctx, `UPDATE work_history SET company = ?, title = ?, location = ?, company_url = ?,
-			start_date = ?, end_date = ?, description_md = ?, description_html = ?, updated_at = ? WHERE id = ?`,
+		res, err := tx.ExecContext(ctx, `UPDATE work_history SET company = $1, title = $2, location = $3, company_url = $4,
+			start_date = $5, end_date = $6, description_md = $7, description_html = $8, updated_at = $9 WHERE id = $10`,
 			in.Company, in.Title, in.Location, in.CompanyURL, in.StartDate, in.EndDate, in.DescriptionMD, in.DescriptionHTML, now(), id)
 		if err != nil {
 			return err
@@ -88,7 +85,7 @@ func (s *Store) UpdateWork(ctx context.Context, id int64, in WorkInput) (WorkEnt
 }
 
 func (s *Store) DeleteWork(ctx context.Context, id int64) error {
-	res, err := s.db.ExecContext(ctx, `DELETE FROM work_history WHERE id = ?`, id)
+	res, err := s.db.ExecContext(ctx, `DELETE FROM work_history WHERE id = $1`, id)
 	if err != nil {
 		return err
 	}
@@ -118,7 +115,7 @@ func (s *Store) ListWork(ctx context.Context) ([]WorkEntry, error) {
 }
 
 func (s *Store) workByID(ctx context.Context, id int64) (WorkEntry, error) {
-	w, err := scanWork(s.db.QueryRowContext(ctx, workSelect+`WHERE id = ?`, id))
+	w, err := scanWork(s.db.QueryRowContext(ctx, workSelect+`WHERE id = $1`, id))
 	if err != nil {
 		return WorkEntry{}, mapErr(err)
 	}

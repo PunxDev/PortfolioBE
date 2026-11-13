@@ -1,10 +1,14 @@
 # Deployment instructions
 
-How to run the portfolio back end on a VPS, using systemd to keep it running and Caddy for HTTPS.
+How to run the portfolio back end on a VPS, using systemd to keep it running, Caddy for HTTPS, and Neon for all stored data: PostgreSQL for content and Neon Object Storage for project photos.
 
 ```
-Visitor ──HTTPS──> Caddy (ports 80, 443) ──> Go server (127.0.0.1:8080) ──> /var/lib/portfolio
+Visitor ──HTTPS──> Caddy (ports 80, 443) ──> Go server (127.0.0.1:8080) ──TLS──> Neon PostgreSQL (content)
+                                                        │
+                                                        └──────────TLS──> Neon Object Storage (photos)
 ```
+
+The VPS stores no data of its own, so there is nothing on it to back up. If it is lost, set up a new one with this guide and point it at the same Neon project.
 
 These steps assume Ubuntu 24.04 or Debian 12 or later. The API gets its own subdomain, so it works wherever the front end is hosted.
 
@@ -16,7 +20,7 @@ Replace these placeholders throughout:
 | `api.example.com` | The domain for this API |
 | `https://example.com` | The address of your front end |
 
-**What you need:** a VPS with SSH access as root, a domain you can add DNS records to, and this repository on your own computer with Go installed. The smallest VPS plan is enough. The server needs a real disk, because the database and photos live on it.
+**What you need:** a VPS with SSH access as root, a [Neon](https://neon.tech) account, a domain you can add DNS records to, and this repository on your own computer with Go installed. The smallest VPS plan is enough. The VPS disk only holds the program and its configuration.
 
 ## 1. Point the domain at the server
 
@@ -28,7 +32,38 @@ Do this first, because Caddy can't get an HTTPS certificate until the record wor
 dig +short api.example.com
 ```
 
-## 2. Secure the server
+## 2. Create the Neon database and photo bucket
+
+### The database
+
+1. In the Neon console, create a project. **Pick the region closest to your VPS**, because every API request makes database queries and the distance adds to each one. Object Storage is only available in some regions: AWS US East (Ohio) `aws-us-east-2`, US East (N. Virginia) `aws-us-east-1`, Europe (Frankfurt) `aws-eu-central-1` and Asia Pacific (Singapore) `aws-ap-southeast-1`. Check Neon's docs for newer ones.
+2. Use the default `main` branch and `neondb` database, or create a database named `portfolio`.
+3. Open **Connect**, choose your database, turn **Connection pooling off**, and copy the connection string. It looks like this:
+
+   ```
+   postgresql://neondb_owner:PASSWORD@ep-example-123456.us-east-2.aws.neon.tech/neondb?sslmode=require
+   ```
+
+   The server keeps its own small pool of connections, so the direct (non-pooled) address is the right one. Keep `sslmode=require` in the string so the connection is encrypted.
+
+4. Save the connection string in your password manager. It contains the database password.
+
+You don't need to create any tables. The server applies its migrations when it starts.
+
+### The photo bucket
+
+1. In the project, select the `main` branch and open the **Object storage** tab.
+2. Click **New bucket**, name it `portfolio-photos`, and leave the access level as **private**. The server serves photos itself, so the bucket doesn't need to be public. Neon can't change a bucket's access level later.
+3. Create a credential for the server: go to the project's **Settings** > **Credentials** > **Create credential**, name it `portfolio-server`, and give it the `storage:read` and `storage:write` scopes. Save the access key ID (`nak_live_...`) and secret (`nsk_live_...`) in your password manager.
+4. Open **Connect** and the **Storage** tab, and copy the S3 endpoint and region. The endpoint looks like `https://br-example-123456.storage.c-2.us-east-2.aws.neon.tech`, and the region like `us-east-2`.
+
+Each Neon branch has its own endpoint and its own copy of the bucket, so use the endpoint for `main`. A credential works on the branch it was created on and that branch's children.
+
+### A branch for development (optional)
+
+Create a second branch in Neon, such as `dev`, and use its database connection string and storage endpoint in your local `.env`. It starts as a copy of `main`, including the photos, and changes made on it don't affect production. See `README.md`.
+
+## 3. Secure the server
 
 Log in as root:
 
@@ -40,7 +75,7 @@ Install updates, turn on automatic security updates, and create a `deploy` user 
 
 ```sh
 apt update && apt upgrade -y
-apt install -y ufw sqlite3 rsync unattended-upgrades
+apt install -y ufw rsync unattended-upgrades
 printf 'APT::Periodic::Update-Package-Lists "1";\nAPT::Periodic::Unattended-Upgrade "1";\n' > /etc/apt/apt.conf.d/20auto-upgrades
 
 adduser deploy
@@ -65,17 +100,16 @@ ufw allow 443
 ufw --force enable
 ```
 
-**The firewall is required, not optional.** The Go server listens on every network interface, so without it port 8080 would be open to the internet over plain HTTP. If your VPS provider has its own firewall, allow ports 22, 80 and 443 there too.
+**The firewall is required, not optional.** The Go server listens on every network interface, so without it port 8080 would be open to the internet over plain HTTP. If your VPS provider has its own firewall, allow ports 22, 80 and 443 there too. Outgoing connections, including the one to Neon on port 5432, are allowed by default.
 
 Log out, then do everything else as `deploy`.
 
-## 3. Create the service account and directories
+## 4. Create the service account and directories
 
 ```sh
 ssh deploy@SERVER_IP
 
-sudo useradd --system --home-dir /var/lib/portfolio --shell /usr/sbin/nologin portfolio
-sudo install -d -o portfolio -g portfolio -m 750 /var/lib/portfolio
+sudo useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin portfolio
 sudo install -d -m 755 /opt/portfolio
 sudo install -d -m 700 /etc/portfolio
 ```
@@ -83,12 +117,11 @@ sudo install -d -m 700 /etc/portfolio
 | Path | Holds |
 | --- | --- |
 | `/opt/portfolio/server` | The program |
-| `/etc/portfolio/portfolio.env` | Configuration and secrets |
-| `/var/lib/portfolio/` | The database and photos |
+| `/etc/portfolio/portfolio.env` | Configuration and secrets, including the Neon credentials |
 
-The `portfolio` account can't log in, and can only write to `/var/lib/portfolio`.
+The `portfolio` account can't log in and has no home directory. The server doesn't write to the disk at all, so the service in step 7 makes the whole file system read-only for it.
 
-## 4. Build and upload the server
+## 5. Build and upload the server
 
 Run these **on your own computer**, from the repository root. The result is a single file with no dependencies, so the VPS doesn't need Go. Run `uname -m` on the VPS first: if it prints `aarch64`, use `GOARCH=arm64`.
 
@@ -98,6 +131,8 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags='-s -w' -o ser
 scp server deploy@SERVER_IP:/tmp/portfolio-server
 ```
 
+`go test` only runs the database tests when `TEST_DATABASE_URL` is set, and skips them otherwise. See `README.md`.
+
 Then install it **on the VPS**:
 
 ```sh
@@ -105,7 +140,7 @@ sudo install -o root -g root -m 755 /tmp/portfolio-server /opt/portfolio/server
 rm /tmp/portfolio-server
 ```
 
-## 5. Configure the server
+## 6. Configure the server
 
 Generate a new admin key for production, rather than reusing your local one, and save it in your password manager:
 
@@ -123,22 +158,32 @@ sudo nano /etc/portfolio/portfolio.env
 ```ini
 ADMIN_API_KEY=paste-the-generated-key-here
 
+# The Neon connection string from step 2
+DATABASE_URL=postgresql://neondb_owner:PASSWORD@ep-example-123456.us-east-2.aws.neon.tech/neondb?sslmode=require
+
+# Neon Object Storage, from step 2
+AWS_ENDPOINT_URL_S3=https://br-example-123456.storage.c-2.us-east-2.aws.neon.tech
+AWS_REGION=us-east-2
+AWS_ACCESS_KEY_ID=nak_live_...
+AWS_SECRET_ACCESS_KEY=nsk_live_...
+PHOTO_BUCKET=portfolio-photos
+
 PORT=8080
-DATABASE_PATH=/var/lib/portfolio/portfolio.db
-UPLOAD_DIR=/var/lib/portfolio/uploads
 MAX_UPLOAD_MB=10
 
 # Comma-separated, with no trailing slashes
 CORS_ALLOWED_ORIGINS=https://example.com,https://www.example.com
 
-# Optional. See step 9.
+# Optional. See step 10.
 SPOTIFY_CLIENT_ID=
 SPOTIFY_CLIENT_SECRET=
 SPOTIFY_REDIRECT_URI=https://api.example.com/api/spotify/callback
 HARDCOVER_API_TOKEN=
 ```
 
-## 6. Run it as a service
+Paste the values as they are, without quotes. The `AWS_*` names are the standard ones S3 tools use, but they hold your Neon credentials, not an AWS account's.
+
+## 7. Run it as a service
 
 ```sh
 sudo nano /etc/systemd/system/portfolio.service
@@ -154,7 +199,6 @@ Wants=network-online.target
 User=portfolio
 Group=portfolio
 EnvironmentFile=/etc/portfolio/portfolio.env
-WorkingDirectory=/var/lib/portfolio
 ExecStart=/opt/portfolio/server
 Restart=on-failure
 RestartSec=5
@@ -169,7 +213,6 @@ ProtectKernelTunables=true
 ProtectKernelModules=true
 ProtectControlGroups=true
 RestrictSUIDSGID=true
-ReadWritePaths=/var/lib/portfolio
 
 [Install]
 WantedBy=multi-user.target
@@ -184,9 +227,9 @@ systemctl status portfolio --no-pager
 curl localhost:8080/healthz
 ```
 
-The last command should print `{"status":"ok"}`.
+The last command should print `{"status":"ok"}`. When it starts, the server connects to the database, creates the tables, and checks it can reach the photo bucket. If it fails to start, check `journalctl -u portfolio -n 50` for the error.
 
-## 7. Add HTTPS with Caddy
+## 8. Add HTTPS with Caddy
 
 Caddy gets and renews the HTTPS certificate automatically.
 
@@ -211,7 +254,7 @@ sudo caddy validate --config /etc/caddy/Caddyfile
 sudo systemctl reload caddy
 ```
 
-## 8. Check the deployment
+## 9. Check the deployment
 
 Run these **from your own computer**:
 
@@ -221,7 +264,7 @@ curl https://api.example.com/api/posts
 curl --connect-timeout 5 http://SERVER_IP:8080/healthz
 ```
 
-The first two should return JSON. **The third must fail with a timeout or refused connection.** If it returns `{"status":"ok"}`, the firewall isn't working, so go back to step 2.
+The first two should return JSON. **The third must fail with a timeout or refused connection.** If it returns `{"status":"ok"}`, the firewall isn't working, so go back to step 3.
 
 Confirm the admin key works. This should return an empty post list, not a `401`:
 
@@ -230,11 +273,13 @@ export ADMIN_API_KEY=your-production-key
 curl https://api.example.com/api/admin/posts -H "Authorization: Bearer $ADMIN_API_KEY"
 ```
 
+In the Neon console's **Tables** view you should now see the `posts`, `projects` and other tables. After you add a project, its photo appears under `photos/` in the bucket's **Object storage** tab.
+
 To publish real content, use the requests in `README.md` with `https://api.example.com` in place of `localhost:8080`.
 
 **Don't run the full Postman collection against production.** It publishes test records while it runs, and leaves them there if it stops early. Single requests are fine.
 
-## 9. Connect Spotify and Hardcover (optional)
+## 10. Connect Spotify and Hardcover (optional)
 
 **Spotify:**
 
@@ -254,102 +299,17 @@ To publish real content, use the requests in `README.md` with `https://api.examp
 
 **Hardcover:** set `HARDCOVER_API_TOKEN` in the same file, restart the service, then check `https://api.example.com/api/now/reading`.
 
-## 10. Set up daily backups
+## Backups and restoring
 
-The database runs in WAL mode, so recent changes may not be in the `.db` file yet. **Copying `portfolio.db` directly can give you a broken or out-of-date backup.** This script uses SQLite's own backup command instead.
+Everything is stored in Neon, so there are no backup jobs to run on the VPS.
 
-Create the backup directory and the script. Mode `2750` gives new backups the `deploy` group, so `deploy` can copy them off the server.
+**Content:** Neon keeps the history of every database change. To undo a mistake, open the project in the Neon console, go to **Backup & Restore**, and restore the `main` branch to a time before the problem. How far back you can go depends on your Neon plan, and is shown on that page.
 
-```sh
-sudo install -d -o root -g deploy -m 2750 /var/backups/portfolio
-sudo nano /usr/local/bin/portfolio-backup
-```
+**Photos: restoring the database doesn't restore them.** Neon's restore only rolls back the database, and leaves the bucket as it is. The API deletes a photo when you replace it or delete its project. So if you restore the database to before one of those changes, the project comes back but its old photo doesn't, and the project shows a broken image. Fix it by uploading the photo again with `PUT /api/admin/projects/:id/photo`. Keep the original image files on your computer for this.
 
-```sh
-#!/bin/sh
-# Writes a dated archive of the database and photos, keeping 14 days.
-set -eu
-umask 027
+For a copy of the content that lasts longer than Neon's restore window, run `pg_dump "$DATABASE_URL" > portfolio.sql` from your own computer. That file contains the Spotify refresh token unencrypted, so keep it private.
 
-data=/var/lib/portfolio
-dest=/var/backups/portfolio
-archive="$dest/portfolio-$(date +%F-%H%M%S).tar.gz"
-work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
-
-sqlite3 "$data/portfolio.db" ".backup '$work/portfolio.db'"
-[ "$(sqlite3 "$work/portfolio.db" 'PRAGMA integrity_check;')" = ok ]
-if [ -d "$data/uploads" ]; then
-	cp -a "$data/uploads" "$work/uploads"
-fi
-
-tar -czf "$archive.tmp" -C "$work" .
-mv "$archive.tmp" "$archive"
-find "$dest" -name 'portfolio-*.tar.gz' -mtime +14 -delete
-```
-
-```sh
-sudo chmod 755 /usr/local/bin/portfolio-backup
-sudo nano /etc/systemd/system/portfolio-backup.service
-```
-
-```ini
-[Unit]
-Description=Back up the portfolio database and photos
-
-[Service]
-Type=oneshot
-ExecStart=/usr/local/bin/portfolio-backup
-```
-
-```sh
-sudo nano /etc/systemd/system/portfolio-backup.timer
-```
-
-```ini
-[Unit]
-Description=Daily portfolio backup
-
-[Timer]
-OnCalendar=*-*-* 03:30:00
-Persistent=true
-
-[Install]
-WantedBy=timers.target
-```
-
-Turn on the timer and run one backup now to prove it works:
-
-```sh
-sudo systemctl daemon-reload
-sudo systemctl enable --now portfolio-backup.timer
-sudo systemctl start portfolio-backup.service
-ls -la /var/backups/portfolio
-```
-
-**Backups on the VPS don't protect you from losing the VPS.** Copy them somewhere else regularly. From your own computer:
-
-```sh
-rsync -av deploy@SERVER_IP:/var/backups/portfolio/ ~/portfolio-backups/
-```
-
-Keep these copies private, because they contain the Spotify refresh token unencrypted. `portfolio.env` isn't backed up, so keep your admin key and other secrets in your password manager.
-
-### Restoring a backup
-
-`BACKUP` is the archive's path. Removing the `-wal` and `-shm` files matters, because old ones could corrupt the restored database.
-
-```sh
-BACKUP=/var/backups/portfolio/portfolio-YYYY-MM-DD-HHMMSS.tar.gz
-
-sudo systemctl stop portfolio
-sudo rm -rf /var/lib/portfolio/portfolio.db /var/lib/portfolio/portfolio.db-wal /var/lib/portfolio/portfolio.db-shm /var/lib/portfolio/uploads
-sudo tar -xzf "$BACKUP" -C /var/lib/portfolio
-sudo chown -R portfolio:portfolio /var/lib/portfolio
-sudo chmod 750 /var/lib/portfolio
-sudo systemctl start portfolio
-curl localhost:8080/healthz
-```
+`portfolio.env` isn't stored anywhere else, so keep your admin key, the database connection string, the storage credential and the other secrets in your password manager.
 
 ## Releasing an update
 
@@ -361,10 +321,10 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags='-s -w' -o ser
 scp server deploy@SERVER_IP:/tmp/portfolio-server
 ```
 
-On the VPS. Back up first, because any new database migrations run when the server starts and can't be undone automatically:
+On the VPS. **Note the time first** (`date -u`), because any new database migrations run when the server starts and can't be undone automatically:
 
 ```sh
-sudo systemctl start portfolio-backup.service
+date -u
 sudo cp /opt/portfolio/server /opt/portfolio/server.previous
 sudo install -o root -g root -m 755 /tmp/portfolio-server /opt/portfolio/server
 rm /tmp/portfolio-server
@@ -374,7 +334,7 @@ curl localhost:8080/healthz
 
 The API is unavailable for a moment during the restart.
 
-**To roll back:** run the commands below. If the release included a database migration, also restore the backup you just took, because the old version may not work with the newer database.
+**To roll back:** run the commands below. If the release included a database migration, also restore the `main` branch in Neon to the time you noted, because the old version may not work with the newer database. Restoring also removes any content changes made since that time, and doesn't bring back photos replaced or deleted since then (see "Backups and restoring").
 
 ```sh
 sudo cp /opt/portfolio/server.previous /opt/portfolio/server
@@ -390,33 +350,48 @@ sudo systemctl restart portfolio
 | See the last hour of logs | `journalctl -u portfolio --since "1 hour ago"` |
 | Restart after a config change | `sudo systemctl restart portfolio` |
 | See Caddy's logs | `journalctl -u caddy -f` |
-| Check the next backup time | `systemctl list-timers portfolio-backup.timer` |
-| Check disk space | `df -h /var/lib/portfolio` |
+| Query the database | The Neon console's **SQL Editor**, or `psql "$DATABASE_URL"` |
+| Browse the photos | The Neon console's **Object storage** tab |
 
 **Recurring jobs:**
 
 | How often | Task |
 | --- | --- |
-| Regularly | Copy backups off the server |
-| About every 6 months | Re-authorize Spotify (step 9) |
+| About every 6 months | Re-authorize Spotify (step 10) |
 | About every year | Replace the Hardcover token, if the widget stops working |
 | Occasionally | Run `sudo apt update && sudo apt upgrade` and reboot if asked |
+| Occasionally | Check your usage on the Neon console's **Billing** page |
+
+### Neon compute and idle time
+
+Neon suspends the database after a few minutes with no queries, and starts it again on the next one. **The first request after a quiet spell can take up to a second or so longer** while it wakes. The server closes idle connections after four minutes, so it doesn't keep the database awake on its own.
+
+`/healthz` queries the database. An uptime monitor that calls it every few minutes keeps the database awake all the time, which uses compute hours on Neon's free plan. If you use one, check it at a longer interval, or accept the extra usage.
 
 ## Troubleshooting
 
 | Problem | Likely cause |
 | --- | --- |
 | Service won't start, log mentions `ADMIN_API_KEY` | The key is missing or under 32 characters |
-| `permission denied` on the database | Run `sudo chown -R portfolio:portfolio /var/lib/portfolio` |
+| Service won't start, log mentions `DATABASE_URL` | The connection string is missing from `portfolio.env` |
+| Log shows `connect to database` with `password authentication failed` | The connection string is wrong, or the password was reset in Neon. Copy it again from **Connect** |
+| Log shows `connect to database` with a timeout or `no such host` | The endpoint in the connection string is wrong, or the VPS can't reach the internet on port 5432 |
+| Log shows an error about SSL or TLS | `sslmode=require` is missing from the connection string |
+| Service won't start, log mentions an `AWS_*` variable or `PHOTO_BUCKET` | One of the storage settings is missing from `portfolio.env` |
+| Log shows `photo bucket` with `StatusCode: 404` | The bucket name is wrong, or `AWS_ENDPOINT_URL_S3` is for a different branch than the bucket |
+| Log shows `InvalidAccessKeyId` or `SignatureDoesNotMatch` | The storage access key ID or secret is wrong, revoked or expired. Create or reveal it again in Neon |
+| Log shows `AccessDenied` | The credential is missing the `storage:read` or `storage:write` scope, or belongs to a different branch |
+| Photos return `404` but the project exists | The photo was deleted, possibly before a database restore. Upload it again |
 | `502` from the domain | The Go server is down. Check `systemctl status portfolio` |
 | Caddy can't get a certificate | DNS doesn't point to the server yet, or ports 80 and 443 are blocked, possibly by the provider's firewall |
 | Browser reports a CORS error | The front end's address isn't an exact match in `CORS_ALLOWED_ORIGINS`, including `https://` and `www` |
 | `401` on admin routes | The key is wrong, or the `Bearer ` prefix is missing |
 | `/api/now/listening` shows `available: false` | Spotify isn't connected, or the token expired. Check `/api/admin/spotify/status` and the logs |
 | Upload rejected with `413` | The photo is over `MAX_UPLOAD_MB`, or the markdown file is over 2 MB |
+| Requests are slow after a quiet period | Neon is waking up the database. See "Neon compute and idle time" |
 
 ## Front end notes
 
-- `photo_url` is a relative path such as `/uploads/abc.png`, so the front end must add `https://api.example.com` to it.
+- `photo_url` is a relative path such as `/uploads/abc.png`, so the front end must add `https://api.example.com` to it. The API fetches photos from the bucket and marks them cacheable for a year, because a photo's name changes whenever it is replaced.
 - A project's `post.path` is `/blog/<slug>`, so the front end needs a matching route.
 - The API only allows `GET` and `HEAD` from browsers. Admin requests are meant for `curl` or Postman, so never put `ADMIN_API_KEY` in front end code.

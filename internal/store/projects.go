@@ -47,7 +47,7 @@ func scanProject(row interface{ Scan(...any) error }, includeDrafts bool) (Proje
 	var postSlug, postTitle sql.NullString
 	var postPublished sql.NullBool
 	if err := row.Scan(&p.ID, &p.Slug, &p.Name, &p.Description, &p.photoFilename, &p.RepoURL, &p.DemoURL,
-		&p.SortOrder, &p.CreatedAt, &p.UpdatedAt, &postSlug, &postTitle, &postPublished); err != nil {
+		&p.SortOrder, textTime{&p.CreatedAt}, textTime{&p.UpdatedAt}, &postSlug, &postTitle, &postPublished); err != nil {
 		return p, err
 	}
 	p.PhotoURL = "/uploads/" + p.photoFilename
@@ -64,7 +64,7 @@ func postIDForSlug(ctx context.Context, q querier, slug string) (any, error) {
 		return nil, nil
 	}
 	var id int64
-	err := q.QueryRowContext(ctx, `SELECT id FROM posts WHERE slug = ?`, slug).Scan(&id)
+	err := q.QueryRowContext(ctx, `SELECT id FROM posts WHERE slug = $1`, slug).Scan(&id)
 	if err == sql.ErrNoRows {
 		return nil, fmt.Errorf("%w: unknown post %q", ErrInvalidRef, slug)
 	}
@@ -79,14 +79,11 @@ func (s *Store) CreateProject(ctx context.Context, in ProjectInput, photoFilenam
 			return err
 		}
 		ts := now()
-		res, err := tx.ExecContext(ctx, `INSERT INTO projects
+		err = tx.QueryRowContext(ctx, `INSERT INTO projects
 			(slug, name, description, photo_filename, repo_url, demo_url, post_id, sort_order, created_at, updated_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			in.Slug, in.Name, in.Description, photoFilename, in.RepoURL, in.DemoURL, postID, in.SortOrder, ts, ts)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9) RETURNING id`,
+			in.Slug, in.Name, in.Description, photoFilename, in.RepoURL, in.DemoURL, postID, in.SortOrder, ts).Scan(&id)
 		if err != nil {
-			return err
-		}
-		if id, err = res.LastInsertId(); err != nil {
 			return err
 		}
 		return setSkillLinks(ctx, tx, "project_skills", "project_id", id, in.Skills)
@@ -104,8 +101,8 @@ func (s *Store) UpdateProject(ctx context.Context, id int64, in ProjectInput) (P
 		if err != nil {
 			return err
 		}
-		res, err := tx.ExecContext(ctx, `UPDATE projects SET slug = COALESCE(NULLIF(?, ''), slug), name = ?, description = ?,
-			repo_url = ?, demo_url = ?, post_id = ?, sort_order = ?, updated_at = ? WHERE id = ?`,
+		res, err := tx.ExecContext(ctx, `UPDATE projects SET slug = COALESCE(NULLIF($1, ''), slug), name = $2, description = $3,
+			repo_url = $4, demo_url = $5, post_id = $6, sort_order = $7, updated_at = $8 WHERE id = $9`,
 			in.Slug, in.Name, in.Description, in.RepoURL, in.DemoURL, postID, in.SortOrder, now(), id)
 		if err != nil {
 			return err
@@ -125,10 +122,10 @@ func (s *Store) UpdateProject(ctx context.Context, id int64, in ProjectInput) (P
 func (s *Store) ReplaceProjectPhoto(ctx context.Context, id int64, filename string) (Project, string, error) {
 	var old string
 	err := s.inTx(ctx, func(tx *sql.Tx) error {
-		if err := tx.QueryRowContext(ctx, `SELECT photo_filename FROM projects WHERE id = ?`, id).Scan(&old); err != nil {
+		if err := tx.QueryRowContext(ctx, `SELECT photo_filename FROM projects WHERE id = $1 FOR UPDATE`, id).Scan(&old); err != nil {
 			return err
 		}
-		_, err := tx.ExecContext(ctx, `UPDATE projects SET photo_filename = ?, updated_at = ? WHERE id = ?`, filename, now(), id)
+		_, err := tx.ExecContext(ctx, `UPDATE projects SET photo_filename = $1, updated_at = $2 WHERE id = $3`, filename, now(), id)
 		return err
 	})
 	if err != nil {
@@ -142,10 +139,10 @@ func (s *Store) ReplaceProjectPhoto(ctx context.Context, id int64, filename stri
 func (s *Store) DeleteProject(ctx context.Context, id int64) (string, error) {
 	var filename string
 	err := s.inTx(ctx, func(tx *sql.Tx) error {
-		if err := tx.QueryRowContext(ctx, `SELECT photo_filename FROM projects WHERE id = ?`, id).Scan(&filename); err != nil {
+		if err := tx.QueryRowContext(ctx, `SELECT photo_filename FROM projects WHERE id = $1 FOR UPDATE`, id).Scan(&filename); err != nil {
 			return err
 		}
-		_, err := tx.ExecContext(ctx, `DELETE FROM projects WHERE id = ?`, id)
+		_, err := tx.ExecContext(ctx, `DELETE FROM projects WHERE id = $1`, id)
 		return err
 	})
 	return filename, mapErr(err)
@@ -156,7 +153,7 @@ func (s *Store) ListProjects(ctx context.Context, skill string) ([]Project, erro
 	query, args := projectSelect, []any{}
 	if skill != "" {
 		query += `WHERE EXISTS (SELECT 1 FROM project_skills ps JOIN skills s ON s.id = ps.skill_id
-			WHERE ps.project_id = p.id AND s.slug = ?) `
+			WHERE ps.project_id = p.id AND s.slug = $1) `
 		args = append(args, skill)
 	}
 	rows, err := s.db.QueryContext(ctx, query+`ORDER BY p.sort_order, p.created_at DESC, p.id DESC`, args...)
@@ -181,11 +178,11 @@ func (s *Store) ListProjects(ctx context.Context, skill string) ([]Project, erro
 
 // ProjectBySlug is the public lookup, so links to draft posts are hidden.
 func (s *Store) ProjectBySlug(ctx context.Context, slug string) (Project, error) {
-	return s.oneProject(ctx, `WHERE p.slug = ?`, slug, false)
+	return s.oneProject(ctx, `WHERE p.slug = $1`, slug, false)
 }
 
 func (s *Store) projectByID(ctx context.Context, id int64) (Project, error) {
-	return s.oneProject(ctx, `WHERE p.id = ?`, id, true)
+	return s.oneProject(ctx, `WHERE p.id = $1`, id, true)
 }
 
 func (s *Store) oneProject(ctx context.Context, cond string, arg any, includeDrafts bool) (Project, error) {

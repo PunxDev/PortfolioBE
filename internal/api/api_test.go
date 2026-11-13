@@ -10,12 +10,13 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
+	"portfolio/internal/photos"
+	"portfolio/internal/photos/photostest"
 	"portfolio/internal/store"
+	"portfolio/internal/storetest"
 )
 
 const adminKey = "test-admin-key-test-admin-key-test-admin-key"
@@ -25,28 +26,20 @@ var pngBytes = append([]byte("\x89PNG\r\n\x1a\n"), make([]byte, 64)...)
 type testApp struct {
 	t       *testing.T
 	handler http.Handler
-	uploads string
+	photos  *photos.Store
 }
 
 func newApp(t *testing.T, mutate ...func(*Deps)) *testApp {
 	t.Helper()
-	dir := t.TempDir()
-	st, err := store.Open(context.Background(), filepath.Join(dir, "test.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { st.Close() })
+	st := storetest.Open(t)
 	d := Deps{
-		Store: st, AdminKey: adminKey, UploadDir: filepath.Join(dir, "uploads"), MaxUploadMB: 1,
+		Store: st, Photos: photostest.New(t), AdminKey: adminKey, MaxUploadMB: 1,
 		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}
 	for _, m := range mutate {
 		m(&d)
 	}
-	if err := os.MkdirAll(d.UploadDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	return &testApp{t: t, handler: New(d), uploads: d.UploadDir}
+	return &testApp{t: t, handler: New(d), photos: d.Photos}
 }
 
 func (a *testApp) do(req *http.Request) *httptest.ResponseRecorder {
@@ -124,11 +117,11 @@ func decode[T any](t *testing.T, rec *httptest.ResponseRecorder) T {
 }
 
 func (a *testApp) uploadCount() int {
-	entries, err := os.ReadDir(a.uploads)
+	n, err := a.photos.Count(context.Background())
 	if err != nil {
 		a.t.Fatal(err)
 	}
-	return len(entries)
+	return n
 }
 
 func TestAdminRoutesRequireKey(t *testing.T) {
@@ -350,8 +343,17 @@ func TestProjectPhotoRules(t *testing.T) {
 	if rec := a.get("/uploads/"); rec.Code == http.StatusOK {
 		t.Fatalf("upload directory is listable: %s", rec.Body)
 	}
-	if rec := a.get("/uploads/../test.db"); rec.Code == http.StatusOK {
-		t.Fatal("path traversal served the database")
+	if rec := a.get("/uploads/..%2Fphotos%2F" + strings.TrimPrefix(p.PhotoURL, "/uploads/")); rec.Code == http.StatusOK {
+		t.Fatal("a crafted name reached the bucket")
+	}
+	if got := served.Header().Get("Content-Type"); got != "image/png" {
+		t.Fatalf("content type = %q", got)
+	}
+	if !bytes.Equal(served.Body.Bytes(), pngBytes) {
+		t.Fatal("served photo differs from the upload")
+	}
+	if rec := a.do(httptest.NewRequest(http.MethodHead, p.PhotoURL, nil)); rec.Code != http.StatusOK || rec.Header().Get("Content-Length") != fmt.Sprint(len(pngBytes)) {
+		t.Fatalf("HEAD: %d, length %q", rec.Code, rec.Header().Get("Content-Length"))
 	}
 
 	rec = a.form(http.MethodPut, fmt.Sprintf("/api/admin/projects/%d/photo", p.ID), nil, upload{"photo", "n.png", pngBytes})

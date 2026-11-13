@@ -1,4 +1,4 @@
-// Package store is the SQLite persistence layer.
+// Package store is the PostgreSQL persistence layer.
 package store
 
 import (
@@ -8,16 +8,14 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"net/url"
-	"os"
-	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
 
-	"modernc.org/sqlite"
-	sqlite3 "modernc.org/sqlite/lib"
+	"github.com/jackc/pgx/v5/pgconn"
+	_ "github.com/jackc/pgx/v5/stdlib" // registers the "pgx" database/sql driver
 )
 
 //go:embed migrations/*.sql
@@ -30,6 +28,10 @@ var (
 	ErrInvalidRef = errors.New("invalid reference")
 )
 
+// migrationLockID is an arbitrary key for the advisory lock that stops two
+// servers starting at once from applying the same migration twice.
+const migrationLockID = 727_001
+
 type Store struct{ db *sql.DB }
 
 // querier is satisfied by both *sql.DB and *sql.Tx.
@@ -39,19 +41,22 @@ type querier interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
 }
 
-// Open opens the database at path, creating it if needed, and applies migrations.
-func Open(ctx context.Context, path string) (*Store, error) {
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return nil, fmt.Errorf("create database directory: %w", err)
-	}
-	q := url.Values{}
-	q.Add("_pragma", "foreign_keys(1)")
-	q.Add("_pragma", "journal_mode(WAL)")
-	q.Add("_pragma", "busy_timeout(5000)")
-	q.Add("_txlock", "immediate")
-	db, err := sql.Open("sqlite", "file:"+path+"?"+q.Encode())
+// Open connects to the PostgreSQL database at url (a postgres:// connection
+// string) and applies migrations.
+func Open(ctx context.Context, url string) (*Store, error) {
+	db, err := sql.Open("pgx", url)
 	if err != nil {
 		return nil, fmt.Errorf("open database: %w", err)
+	}
+	// A personal site needs few connections. Closing idle ones lets Neon
+	// suspend the compute, and avoids reusing connections it has dropped.
+	db.SetMaxOpenConns(10)
+	db.SetMaxIdleConns(2)
+	db.SetConnMaxIdleTime(4 * time.Minute)
+	db.SetConnMaxLifetime(30 * time.Minute)
+	if err := db.PingContext(ctx); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("connect to database: %w", err)
 	}
 	s := &Store{db: db}
 	if err := s.migrate(ctx); err != nil {
@@ -65,39 +70,42 @@ func (s *Store) Close() error                   { return s.db.Close() }
 func (s *Store) Ping(ctx context.Context) error { return s.db.PingContext(ctx) }
 
 func (s *Store) migrate(ctx context.Context) error {
-	if _, err := s.db.ExecContext(ctx,
-		`CREATE TABLE IF NOT EXISTS schema_migrations (name TEXT PRIMARY KEY, applied_at TEXT NOT NULL)`); err != nil {
-		return fmt.Errorf("create migrations table: %w", err)
-	}
 	names, err := fs.Glob(migrations, "migrations/*.sql")
 	if err != nil {
 		return err
 	}
 	sort.Strings(names)
-	for _, name := range names {
-		body, err := migrations.ReadFile(name)
-		if err != nil {
-			return err
+	return s.inTx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock($1)`, migrationLockID); err != nil {
+			return fmt.Errorf("lock migrations: %w", err)
 		}
-		err = s.inTx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx,
+			`CREATE TABLE IF NOT EXISTS schema_migrations (name TEXT PRIMARY KEY, applied_at TIMESTAMPTZ NOT NULL)`); err != nil {
+			return fmt.Errorf("create migrations table: %w", err)
+		}
+		for _, name := range names {
 			var n int
-			if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM schema_migrations WHERE name = ?`, name).Scan(&n); err != nil {
+			if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM schema_migrations WHERE name = $1`, name).Scan(&n); err != nil {
 				return err
 			}
 			if n > 0 {
-				return nil
+				continue
 			}
-			if _, err := tx.ExecContext(ctx, string(body)); err != nil {
+			body, err := migrations.ReadFile(name)
+			if err != nil {
 				return err
 			}
-			_, err := tx.ExecContext(ctx, `INSERT INTO schema_migrations (name, applied_at) VALUES (?, ?)`, name, now())
-			return err
-		})
-		if err != nil {
-			return fmt.Errorf("apply migration %s: %w", name, err)
+			// With no arguments, pgx uses the simple protocol, which allows
+			// several statements in one call.
+			if _, err := tx.ExecContext(ctx, string(body)); err != nil {
+				return fmt.Errorf("apply migration %s: %w", name, err)
+			}
+			if _, err := tx.ExecContext(ctx, `INSERT INTO schema_migrations (name, applied_at) VALUES ($1, $2)`, name, now()); err != nil {
+				return err
+			}
 		}
-	}
-	return nil
+		return nil
+	})
 }
 
 func (s *Store) inTx(ctx context.Context, fn func(*sql.Tx) error) error {
@@ -112,16 +120,20 @@ func (s *Store) inTx(ctx context.Context, fn func(*sql.Tx) error) error {
 	return tx.Commit()
 }
 
-// mapErr converts SQLite constraint failures into the package's sentinel errors.
+// PostgreSQL error codes, from https://www.postgresql.org/docs/current/errcodes-appendix.html
+const (
+	pgUniqueViolation     = "23505"
+	pgForeignKeyViolation = "23503"
+)
+
+// mapErr converts PostgreSQL constraint failures into the package's sentinel errors.
 func mapErr(err error) error {
-	var se *sqlite.Error
-	if errors.As(err, &se) {
-		switch se.Code() {
-		case sqlite3.SQLITE_CONSTRAINT_UNIQUE, sqlite3.SQLITE_CONSTRAINT_PRIMARYKEY:
+	var pe *pgconn.PgError
+	if errors.As(err, &pe) {
+		switch pe.Code {
+		case pgUniqueViolation:
 			return ErrConflict
-		// ON DELETE RESTRICT reports the TRIGGER code rather than FOREIGNKEY.
-		// The schema defines no triggers, so it can only mean this.
-		case sqlite3.SQLITE_CONSTRAINT_FOREIGNKEY, sqlite3.SQLITE_CONSTRAINT_TRIGGER:
+		case pgForeignKeyViolation:
 			return ErrInUse
 		}
 	}
@@ -143,18 +155,56 @@ func requireRow(res sql.Result) error {
 	return nil
 }
 
-func now() string { return time.Now().UTC().Format(time.RFC3339) }
+// now is truncated to whole seconds, matching the precision the API returns.
+func now() time.Time { return time.Now().UTC().Truncate(time.Second) }
 
-func placeholders(n int) string {
-	return strings.TrimSuffix(strings.Repeat("?,", n), ",")
+// apiTime is the timestamp format the API returns.
+const apiTime = time.RFC3339
+
+// textTime scans a TIMESTAMPTZ column into an RFC 3339 UTC string.
+type textTime struct{ dst *string }
+
+func (t textTime) Scan(src any) error {
+	v, ok := src.(time.Time)
+	if !ok {
+		return fmt.Errorf("store: cannot scan %T into a timestamp", src)
+	}
+	*t.dst = v.UTC().Format(apiTime)
+	return nil
 }
 
-func int64Args(ids []int64) []any {
-	args := make([]any, len(ids))
-	for i, id := range ids {
-		args[i] = id
+// nullTextTime is textTime for a nullable column, which leaves dst nil for NULL.
+type nullTextTime struct{ dst **string }
+
+func (t nullTextTime) Scan(src any) error {
+	if src == nil {
+		*t.dst = nil
+		return nil
 	}
-	return args
+	var s string
+	if err := (textTime{&s}).Scan(src); err != nil {
+		return err
+	}
+	*t.dst = &s
+	return nil
+}
+
+// args builds a numbered parameter list ($1, $2, ...) for queries assembled at run time.
+type args []any
+
+// add appends v and returns its placeholder.
+func (a *args) add(v any) string {
+	*a = append(*a, v)
+	return "$" + strconv.Itoa(len(*a))
+}
+
+// addIDs appends every id and returns their placeholders, comma-separated.
+func (a *args) addIDs(ids []int64) string {
+	ph := make([]string, len(ids))
+	for i, id := range ids {
+		ph[i] = a.add(id)
+	}
+	return strings.Join(ph, ",")
 }
 
 // Slugify builds a URL-safe identifier. "+" and "#" are spelled out so that
@@ -180,17 +230,17 @@ func Slugify(s string) string {
 // GetSetting returns the value for key, or ErrNotFound.
 func (s *Store) GetSetting(ctx context.Context, key string) (string, error) {
 	var v string
-	err := s.db.QueryRowContext(ctx, `SELECT value FROM settings WHERE key = ?`, key).Scan(&v)
+	err := s.db.QueryRowContext(ctx, `SELECT value FROM settings WHERE key = $1`, key).Scan(&v)
 	return v, mapErr(err)
 }
 
 func (s *Store) SetSetting(ctx context.Context, key, value string) error {
 	_, err := s.db.ExecContext(ctx,
-		`INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value`, key, value)
+		`INSERT INTO settings (key, value) VALUES ($1, $2) ON CONFLICT (key) DO UPDATE SET value = excluded.value`, key, value)
 	return err
 }
 
 func (s *Store) DeleteSetting(ctx context.Context, key string) error {
-	_, err := s.db.ExecContext(ctx, `DELETE FROM settings WHERE key = ?`, key)
+	_, err := s.db.ExecContext(ctx, `DELETE FROM settings WHERE key = $1`, key)
 	return err
 }

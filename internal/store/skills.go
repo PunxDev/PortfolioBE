@@ -23,20 +23,18 @@ type SkillCategory struct {
 
 func (s *Store) CreateCategory(ctx context.Context, name string, sortOrder int) (SkillCategory, error) {
 	slug := Slugify(name)
-	res, err := s.db.ExecContext(ctx, `INSERT INTO skill_categories (name, slug, sort_order) VALUES (?, ?, ?)`, name, slug, sortOrder)
+	var id int64
+	err := s.db.QueryRowContext(ctx, `INSERT INTO skill_categories (name, slug, sort_order) VALUES ($1, $2, $3) RETURNING id`,
+		name, slug, sortOrder).Scan(&id)
 	if err != nil {
 		return SkillCategory{}, mapErr(err)
-	}
-	id, err := res.LastInsertId()
-	if err != nil {
-		return SkillCategory{}, err
 	}
 	return SkillCategory{ID: id, Name: name, Slug: slug, SortOrder: sortOrder, Skills: []Skill{}}, nil
 }
 
 func (s *Store) UpdateCategory(ctx context.Context, id int64, name string, sortOrder int) (SkillCategory, error) {
 	slug := Slugify(name)
-	res, err := s.db.ExecContext(ctx, `UPDATE skill_categories SET name = ?, slug = ?, sort_order = ? WHERE id = ?`, name, slug, sortOrder, id)
+	res, err := s.db.ExecContext(ctx, `UPDATE skill_categories SET name = $1, slug = $2, sort_order = $3 WHERE id = $4`, name, slug, sortOrder, id)
 	if err != nil {
 		return SkillCategory{}, mapErr(err)
 	}
@@ -57,7 +55,7 @@ func (s *Store) UpdateCategory(ctx context.Context, id int64, name string, sortO
 
 // DeleteCategory fails with ErrInUse while the category still has skills.
 func (s *Store) DeleteCategory(ctx context.Context, id int64) error {
-	res, err := s.db.ExecContext(ctx, `DELETE FROM skill_categories WHERE id = ?`, id)
+	res, err := s.db.ExecContext(ctx, `DELETE FROM skill_categories WHERE id = $1`, id)
 	if err != nil {
 		return mapErr(err)
 	}
@@ -66,7 +64,7 @@ func (s *Store) DeleteCategory(ctx context.Context, id int64) error {
 
 func categoryID(ctx context.Context, q querier, slug string) (int64, error) {
 	var id int64
-	err := q.QueryRowContext(ctx, `SELECT id FROM skill_categories WHERE slug = ?`, slug).Scan(&id)
+	err := q.QueryRowContext(ctx, `SELECT id FROM skill_categories WHERE slug = $1`, slug).Scan(&id)
 	if err == sql.ErrNoRows {
 		return 0, fmt.Errorf("%w: unknown category %q", ErrInvalidRef, slug)
 	}
@@ -78,13 +76,11 @@ func (s *Store) CreateSkill(ctx context.Context, name, category string) (Skill, 
 	if err != nil {
 		return Skill{}, err
 	}
-	res, err := s.db.ExecContext(ctx, `INSERT INTO skills (name, slug, category_id) VALUES (?, ?, ?)`, name, Slugify(name), catID)
+	var id int64
+	err = s.db.QueryRowContext(ctx, `INSERT INTO skills (name, slug, category_id) VALUES ($1, $2, $3) RETURNING id`,
+		name, Slugify(name), catID).Scan(&id)
 	if err != nil {
 		return Skill{}, mapErr(err)
-	}
-	id, err := res.LastInsertId()
-	if err != nil {
-		return Skill{}, err
 	}
 	return s.skillByID(ctx, id)
 }
@@ -94,7 +90,7 @@ func (s *Store) UpdateSkill(ctx context.Context, id int64, name, category string
 	if err != nil {
 		return Skill{}, err
 	}
-	res, err := s.db.ExecContext(ctx, `UPDATE skills SET name = ?, slug = ?, category_id = ? WHERE id = ?`, name, Slugify(name), catID, id)
+	res, err := s.db.ExecContext(ctx, `UPDATE skills SET name = $1, slug = $2, category_id = $3 WHERE id = $4`, name, Slugify(name), catID, id)
 	if err != nil {
 		return Skill{}, mapErr(err)
 	}
@@ -105,7 +101,7 @@ func (s *Store) UpdateSkill(ctx context.Context, id int64, name, category string
 }
 
 func (s *Store) DeleteSkill(ctx context.Context, id int64) error {
-	res, err := s.db.ExecContext(ctx, `DELETE FROM skills WHERE id = ?`, id)
+	res, err := s.db.ExecContext(ctx, `DELETE FROM skills WHERE id = $1`, id)
 	if err != nil {
 		return mapErr(err)
 	}
@@ -115,7 +111,7 @@ func (s *Store) DeleteSkill(ctx context.Context, id int64) error {
 func (s *Store) skillByID(ctx context.Context, id int64) (Skill, error) {
 	var sk Skill
 	err := s.db.QueryRowContext(ctx, `SELECT s.id, s.name, s.slug, c.name FROM skills s
-		JOIN skill_categories c ON c.id = s.category_id WHERE s.id = ?`, id).Scan(&sk.ID, &sk.Name, &sk.Slug, &sk.Category)
+		JOIN skill_categories c ON c.id = s.category_id WHERE s.id = $1`, id).Scan(&sk.ID, &sk.Name, &sk.Slug, &sk.Category)
 	return sk, mapErr(err)
 }
 
@@ -151,19 +147,19 @@ func (s *Store) ListSkillsByCategory(ctx context.Context) ([]SkillCategory, erro
 // setSkillLinks replaces the rows in a join table (project_skills or work_skills).
 // table and ownerCol are always constants from this package.
 func setSkillLinks(ctx context.Context, tx *sql.Tx, table, ownerCol string, ownerID int64, slugs []string) error {
-	if _, err := tx.ExecContext(ctx, `DELETE FROM `+table+` WHERE `+ownerCol+` = ?`, ownerID); err != nil {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM `+table+` WHERE `+ownerCol+` = $1`, ownerID); err != nil {
 		return err
 	}
 	for _, slug := range slugs {
 		var skillID int64
-		err := tx.QueryRowContext(ctx, `SELECT id FROM skills WHERE slug = ?`, slug).Scan(&skillID)
+		err := tx.QueryRowContext(ctx, `SELECT id FROM skills WHERE slug = $1`, slug).Scan(&skillID)
 		if err == sql.ErrNoRows {
 			return fmt.Errorf("%w: unknown skill %q", ErrInvalidRef, slug)
 		}
 		if err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO `+table+` (`+ownerCol+`, skill_id) VALUES (?, ?)`, ownerID, skillID); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO `+table+` (`+ownerCol+`, skill_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`, ownerID, skillID); err != nil {
 			return err
 		}
 	}
@@ -176,9 +172,10 @@ func (s *Store) linkedSkills(ctx context.Context, table, ownerCol string, ids []
 	if len(ids) == 0 {
 		return out, nil
 	}
+	var a args
 	rows, err := s.db.QueryContext(ctx, `SELECT l.`+ownerCol+`, s.id, s.name, s.slug, c.name FROM `+table+` l
 		JOIN skills s ON s.id = l.skill_id JOIN skill_categories c ON c.id = s.category_id
-		WHERE l.`+ownerCol+` IN (`+placeholders(len(ids))+`) ORDER BY s.name`, int64Args(ids)...)
+		WHERE l.`+ownerCol+` IN (`+a.addIDs(ids)+`) ORDER BY s.name`, a...)
 	if err != nil {
 		return nil, err
 	}
