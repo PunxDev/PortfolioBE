@@ -1664,6 +1664,383 @@
       ]
     },
     {
+      "name": "Admin - Resume",
+      "description": "The JSON Resume `basics`, `education` and `certificates` sections. Running this folder replaces any already saved, so use a development database.",
+      "item": [
+        {
+          "name": "Set resume basics",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "pm.test(\"Echoes the basics\", () => { pm.expect(pm.response.json().name).to.eql('Postman ' + pm.collectionVariables.get('runId')); });"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/admin/resume/basics",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "admin",
+                "resume",
+                "basics"
+              ]
+            },
+            "description": "Replaces the whole `basics` object. Fields follow the JSON Resume schema, and unknown fields are rejected.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Postman {{runId}}\",\n  \"label\": \"Software Engineer\",\n  \"email\": \"postman@example.com\",\n  \"url\": \"https://example.com\",\n  \"summary\": \"Builds things.\",\n  \"location\": {\n    \"city\": \"Austin\",\n    \"region\": \"Texas\",\n    \"countryCode\": \"US\"\n  },\n  \"profiles\": [\n    {\n      \"network\": \"GitHub\",\n      \"username\": \"postman\",\n      \"url\": \"https://github.com/postman\"\n    }\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Unknown basics field is rejected",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 400', () => pm.response.to.have.status(400));",
+                  "pm.test('Error names the field', () => pm.expect(pm.response.json().message).to.include('nmae'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/admin/resume/basics",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "admin",
+                "resume",
+                "basics"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"nmae\": \"typo\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Basics URLs must be http(s)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 400', () => pm.response.to.have.status(400));",
+                  "pm.test('Error mentions \"url\"', () => pm.expect(pm.response.json().message).to.include('url'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/admin/resume/basics",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "admin",
+                "resume",
+                "basics"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"url\": \"javascript:alert(1)\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Set education",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "pm.test(\"Echoes the list\", () => { pm.expect(pm.response.json()).to.have.lengthOf(2); });"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/admin/resume/education",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "admin",
+                "resume",
+                "education"
+              ]
+            },
+            "description": "Replaces the whole list. `institution` is required. Dates use `YYYY`, `YYYY-MM` or `YYYY-MM-DD`, and leaving out `endDate` means still studying.",
+            "body": {
+              "mode": "raw",
+              "raw": "[\n  {\n    \"institution\": \"Postman University {{runId}}\",\n    \"url\": \"https://example.edu\",\n    \"area\": \"Computer Science\",\n    \"studyType\": \"Bachelor\",\n    \"startDate\": \"2014-09\",\n    \"endDate\": \"2018-05\",\n    \"score\": \"3.8\",\n    \"courses\": [\n      \"CS101 - Intro to Programming\"\n    ]\n  },\n  {\n    \"institution\": \"Night School\",\n    \"area\": \"Design\",\n    \"startDate\": \"2024\"\n  }\n]",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Education needs an institution",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 400', () => pm.response.to.have.status(400));",
+                  "pm.test('Error mentions \"education[0].institution\"', () => pm.expect(pm.response.json().message).to.include('education[0].institution'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/admin/resume/education",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "admin",
+                "resume",
+                "education"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "[\n  {\n    \"area\": \"Computer Science\"\n  }\n]",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Education dates must be ISO 8601",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 400', () => pm.response.to.have.status(400));",
+                  "pm.test('Error mentions \"startDate\"', () => pm.expect(pm.response.json().message).to.include('startDate'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/admin/resume/education",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "admin",
+                "resume",
+                "education"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "[\n  {\n    \"institution\": \"U\",\n    \"startDate\": \"09/2014\"\n  }\n]",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Set certificates",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "pm.test(\"Echoes the list\", () => { pm.expect(pm.response.json()[0].issuer).to.eql('Example Org'); });"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/admin/resume/certificates",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "admin",
+                "resume",
+                "certificates"
+              ]
+            },
+            "description": "Replaces the whole list. `name` is required.",
+            "body": {
+              "mode": "raw",
+              "raw": "[\n  {\n    \"name\": \"Postman Certificate {{runId}}\",\n    \"date\": \"2021-05\",\n    \"issuer\": \"Example Org\",\n    \"url\": \"https://example.com/cert\"\n  }\n]",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Certificate needs a name",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 400', () => pm.response.to.have.status(400));",
+                  "pm.test('Error mentions \"certificates[0].name\"', () => pm.expect(pm.response.json().message).to.include('certificates[0].name'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/admin/resume/certificates",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "admin",
+                "resume",
+                "certificates"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "[\n  {\n    \"issuer\": \"Example Org\"\n  }\n]",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        }
+      ]
+    },
+    {
       "name": "Public API",
       "description": "The routes the front end uses. The assertions expect the records made by the Admin folders.",
       "item": [
@@ -2128,6 +2505,46 @@
             }
           },
           "response": []
+        },
+        {
+          "name": "Get JSON Resume",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "const body = pm.response.json();",
+                  "pm.test(\"Names the schema\", () => { pm.expect(body['$schema']).to.include('jsonresume'); });",
+                  "pm.test(\"Has the basics\", () => { pm.expect(body.basics.name).to.eql('Postman ' + pm.collectionVariables.get('runId')); });",
+                  "const job = body.work.find(w => w.name === 'Postman Co ' + pm.collectionVariables.get('runId'));",
+                  "pm.test(\"Includes the work entry\", () => { pm.expect(job).to.be.an('object'); });",
+                  "pm.test(\"Bullets become highlights\", () => { pm.expect(job.highlights).to.include('Led other things'); });",
+                  "pm.test(\"Skills are keywords\", () => { pm.expect(job.keywords).to.be.an('array').that.is.not.empty; });",
+                  "pm.test(\"Has skills and projects\", () => { pm.expect(body.skills).to.be.an('array').that.is.not.empty; pm.expect(body.projects).to.be.an('array').that.is.not.empty; });",
+                  "pm.test(\"Has the education\", () => { pm.expect(body.education.map(e => e.institution)).to.include('Postman University ' + pm.collectionVariables.get('runId')); });",
+                  "pm.test(\"Has the certificates\", () => { pm.expect(body.certificates.map(e => e.name)).to.include('Postman Certificate ' + pm.collectionVariables.get('runId')); });"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/resume",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "resume"
+              ]
+            },
+            "description": "Work history, skills and projects in the JSON Resume format, plus the saved basics, education and certificates."
+          },
+          "response": []
         }
       ],
       "auth": {
@@ -2447,6 +2864,99 @@
                 "admin",
                 "work",
                 "{{workId}}"
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Delete resume basics",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 204', () => pm.response.to.have.status(204));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/admin/resume/basics",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "admin",
+                "resume",
+                "basics"
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Delete education",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 204', () => pm.response.to.have.status(204));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/admin/resume/education",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "admin",
+                "resume",
+                "education"
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Delete certificates",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 204', () => pm.response.to.have.status(204));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/admin/resume/certificates",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "admin",
+                "resume",
+                "certificates"
               ]
             }
           },

@@ -37,12 +37,20 @@ All routes are `GET`.
 | `/api/projects/:slug` | One project |
 | `/api/skills` | Skills grouped by category |
 | `/api/work` | Work history, current roles first |
+| `/api/resume` | Everything above in the [JSON Resume](https://jsonresume.org/schema) format |
 | `/api/now/listening` | Current Spotify track |
 | `/api/now/reading` | Books currently being read on Hardcover |
 | `/uploads/:file` | Project photos, from a project's `photo_url`. Fetched from the bucket, and cacheable for a year |
 | `/healthz` | Health check |
 
 A project's `post.path` is the site route of its linked post, for example `/blog/my-post`. The front end needs a matching route. Links to unpublished posts are left out of public responses.
+
+`/api/resume` follows JSON Resume v1.0.0. It is built from the same records as the other routes:
+
+- `basics`, `education` and `certificates` come from the admin endpoints below. `basics` is left out until it has been set, and the other two are empty lists.
+- `work` is the work history. Top-level list items in a description become `highlights`, and the rest becomes the plain-text `summary`. A current role has no `endDate`. Each job's skills are listed as `keywords`, which the schema allows but doesn't define for jobs.
+- `skills` has one entry per category that has skills, with the skill names as `keywords`.
+- `projects` uses the demo link as `url` when there is one, and the repository link otherwise. `repository` always holds the repository link. It isn't in the schema either.
 
 The `/api/now/*` routes always answer `200`. Check `available`: `false` means the service is not set up or could not be reached, while `true` with no track or books means nothing is playing or being read.
 
@@ -132,6 +140,49 @@ curl -X POST localhost:8080/api/admin/work \
 
 Dates use `YYYY-MM`, and a `null` `end_date` marks a current role. `description` is markdown. `PUT /api/admin/work/:id` replaces an entry and `DELETE /api/admin/work/:id` removes it.
 
+### Resume basics
+
+```sh
+curl -X PUT localhost:8080/api/admin/resume/basics \
+  -H "Authorization: Bearer $ADMIN_API_KEY" -H "Content-Type: application/json" \
+  -d '{
+    "name": "Your Name",
+    "label": "Software Engineer",
+    "email": "you@example.com",
+    "url": "https://your.site",
+    "summary": "A short introduction.",
+    "location": {"city": "Austin", "region": "Texas", "countryCode": "US"},
+    "profiles": [{"network": "GitHub", "username": "you", "url": "https://github.com/you"}]
+  }'
+```
+
+This sets the `basics` section of `/api/resume`. Every field is optional, and each request replaces the whole object. The fields are the ones JSON Resume defines (`name`, `label`, `image`, `email`, `phone`, `url`, `summary`, `location` and `profiles`), and anything else is rejected, to catch typos. Links must be absolute `http` or `https` URLs. `DELETE /api/admin/resume/basics` removes the section.
+
+The basics are public as soon as they are saved, so only include contact details you're happy to publish.
+
+### Education and certificates
+
+```sh
+curl -X PUT localhost:8080/api/admin/resume/education \
+  -H "Authorization: Bearer $ADMIN_API_KEY" -H "Content-Type: application/json" \
+  -d '[{
+    "institution": "State University",
+    "url": "https://state.example.edu",
+    "area": "Computer Science",
+    "studyType": "Bachelor",
+    "startDate": "2014-09",
+    "endDate": "2018-05",
+    "score": "3.8",
+    "courses": ["CS101 - Intro to Programming"]
+  }]'
+
+curl -X PUT localhost:8080/api/admin/resume/certificates \
+  -H "Authorization: Bearer $ADMIN_API_KEY" -H "Content-Type: application/json" \
+  -d '[{"name": "Cloud Practitioner", "issuer": "Amazon Web Services", "date": "2021-05", "url": "https://example.com/cert"}]'
+```
+
+Each takes a list, which replaces the saved one, and the order you send is the order shown. `institution` and a certificate's `name` are required, and every other field is optional. As with the basics, only JSON Resume's field names are accepted. Dates use `YYYY`, `YYYY-MM` or `YYYY-MM-DD`. Leave out an education `endDate` if you're still studying. To change one entry, send the whole list again. `DELETE` on either route clears it.
+
 ## Spotify setup
 
 1. Create an app in the [Spotify developer dashboard](https://developer.spotify.com/dashboard) and register your `SPOTIFY_REDIRECT_URI` on it. Spotify requires HTTPS, or `http://127.0.0.1:<port>` locally.
@@ -161,7 +212,7 @@ The `postman/` directory holds a collection covering every route, a local enviro
 3. In Settings > General, set **Working Directory** to this repository's root so the upload files are found.
 4. Start the server, then run the whole collection in order.
 
-A full run creates its own records, tests them and deletes them in the Cleanup folder. If a run stops early, those records stay in the database, and any published ones are public until you delete them, so use a development database, such as a Neon `dev` branch, for testing.
+A full run creates its own records, tests them and deletes them in the Cleanup folder. It also replaces the resume basics, education and certificates, and then deletes them. If a run stops early, those records stay in the database, and any published ones are public until you delete them, so use a development database, such as a Neon `dev` branch, for testing.
 
 To send a single request, first send the Create request it depends on, which saves the IDs and slugs it needs. The Public API assertions expect the records made by the Admin folders.
 

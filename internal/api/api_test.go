@@ -10,6 +10,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -510,4 +511,129 @@ func TestNowEndpointsWithoutIntegrations(t *testing.T) {
 	}
 	wantStatus(t, a.admin(http.MethodPost, "/api/admin/spotify/authorize", nil), http.StatusServiceUnavailable)
 	wantStatus(t, a.get("/healthz"), http.StatusOK)
+}
+
+func TestResume(t *testing.T) {
+	a := newApp(t)
+	seedSkills(t, a)
+	wantStatus(t, a.admin(http.MethodPost, "/api/admin/skill-categories", map[string]any{"name": "Empty", "sort_order": 3}), http.StatusCreated)
+	wantStatus(t, a.admin(http.MethodPost, "/api/admin/work", map[string]any{
+		"company": "Old", "title": "Dev", "company_url": "https://old.example", "start_date": "2018-01", "end_date": "2020-06",
+		"description": "Owned **billing**.\n\n- Cut costs\n- Shipped v2", "skills": []string{"go", "c"},
+	}), http.StatusCreated)
+	wantStatus(t, a.admin(http.MethodPost, "/api/admin/work", map[string]any{"company": "Now", "title": "Lead", "start_date": "2023-02"}), http.StatusCreated)
+	wantStatus(t, a.project(map[string]string{"name": "Demo", "demo_url": "https://demo.example", "repo_url": "https://github.com/me/demo", "skills": "go"}), http.StatusCreated)
+	wantStatus(t, a.project(map[string]string{"name": "Repo only", "repo_url": "https://codeberg.org/me/repo"}), http.StatusCreated)
+
+	type resumeOut struct {
+		Schema       string           `json:"$schema"`
+		Basics       map[string]any   `json:"basics"`
+		Education    []map[string]any `json:"education"`
+		Certificates []map[string]any `json:"certificates"`
+		Work         []struct {
+			Name, Position, URL, StartDate, EndDate, Summary string
+			Highlights, Keywords                             []string
+		} `json:"work"`
+		Skills []struct {
+			Name     string
+			Keywords []string
+		} `json:"skills"`
+		Projects []struct {
+			Name, URL, Repository string
+			Keywords              []string
+		} `json:"projects"`
+	}
+
+	rec := a.get("/api/resume")
+	wantStatus(t, rec, http.StatusOK)
+	if strings.Contains(rec.Body.String(), `"basics"`) {
+		t.Fatalf("basics should be absent before they are set: %s", rec.Body)
+	}
+	r := decode[resumeOut](t, rec)
+	if !strings.Contains(r.Schema, "jsonresume") || len(r.Work) != 2 || r.Education == nil || len(r.Education) != 0 ||
+		r.Certificates == nil || len(r.Certificates) != 0 {
+		t.Fatalf("resume = %+v", r)
+	}
+	now, old := r.Work[0], r.Work[1]
+	if now.Name != "Now" || now.EndDate != "" || now.Highlights == nil || now.Keywords == nil {
+		t.Fatalf("current role = %+v", now)
+	}
+	if old.Position != "Dev" || old.URL != "https://old.example" || old.StartDate != "2018-01" || old.EndDate != "2020-06" ||
+		old.Summary != "Owned billing." || !reflect.DeepEqual(old.Highlights, []string{"Cut costs", "Shipped v2"}) ||
+		!reflect.DeepEqual(old.Keywords, []string{"C", "Go"}) {
+		t.Fatalf("past role = %+v", old)
+	}
+	if len(r.Skills) != 2 || r.Skills[0].Name != "Systems" || !reflect.DeepEqual(r.Skills[0].Keywords, []string{"C", "C#", "C++"}) {
+		t.Fatalf("skills = %+v", r.Skills)
+	}
+	byName := map[string]int{}
+	for i, p := range r.Projects {
+		byName[p.Name] = i
+	}
+	demo, repoOnly := r.Projects[byName["Demo"]], r.Projects[byName["Repo only"]]
+	if len(r.Projects) != 2 || demo.URL != "https://demo.example" || demo.Repository != "https://github.com/me/demo" ||
+		!reflect.DeepEqual(demo.Keywords, []string{"Go"}) || repoOnly.URL != "https://codeberg.org/me/repo" {
+		t.Fatalf("projects = %+v", r.Projects)
+	}
+
+	basics := map[string]any{
+		"name": "Ada", "label": "Engineer", "email": "ada@example.com", "url": "https://ada.example",
+		"location": map[string]any{"city": "Austin", "countryCode": "US"},
+		"profiles": []map[string]string{{"network": "GitHub", "username": "ada", "url": "https://github.com/ada"}},
+	}
+	wantStatus(t, a.admin(http.MethodPut, "/api/admin/resume/basics", basics), http.StatusOK)
+	r = decode[resumeOut](t, a.get("/api/resume"))
+	if r.Basics["name"] != "Ada" || r.Basics["location"].(map[string]any)["city"] != "Austin" || len(r.Basics["profiles"].([]any)) != 1 {
+		t.Fatalf("basics = %+v", r.Basics)
+	}
+
+	// Validation is covered without a database in resume_test.go.
+	wantStatus(t, a.admin(http.MethodPut, "/api/admin/resume/basics", map[string]any{"url": "javascript:alert(1)"}), http.StatusBadRequest)
+	if decode[resumeOut](t, a.get("/api/resume")).Basics["name"] != "Ada" {
+		t.Fatal("a rejected update changed the basics")
+	}
+
+	education := []map[string]any{
+		{"institution": "State U", "area": "Computer Science", "studyType": "Bachelor", "startDate": "2014-09", "endDate": "2018-05",
+			"courses": []string{"CS101"}},
+		{"institution": "Night School", "startDate": "2024"},
+	}
+	wantStatus(t, a.admin(http.MethodPut, "/api/admin/resume/education", education), http.StatusOK)
+	certs := []map[string]any{{"name": "Cloud Cert", "issuer": "Cloud Co", "date": "2021-05", "url": "https://cert.example"}}
+	wantStatus(t, a.admin(http.MethodPut, "/api/admin/resume/certificates", certs), http.StatusOK)
+	r = decode[resumeOut](t, a.get("/api/resume"))
+	if len(r.Education) != 2 || r.Education[0]["institution"] != "State U" || r.Education[0]["studyType"] != "Bachelor" ||
+		len(r.Education[0]["courses"].([]any)) != 1 || r.Education[1]["endDate"] != nil {
+		t.Fatalf("education = %+v", r.Education)
+	}
+	if len(r.Certificates) != 1 || r.Certificates[0]["issuer"] != "Cloud Co" || r.Certificates[0]["date"] != "2021-05" {
+		t.Fatalf("certificates = %+v", r.Certificates)
+	}
+
+	// A PUT replaces the whole list, and a rejected one changes nothing.
+	wantStatus(t, a.admin(http.MethodPut, "/api/admin/resume/education", []map[string]any{{"institution": "Only"}}), http.StatusOK)
+	wantStatus(t, a.admin(http.MethodPut, "/api/admin/resume/education", []map[string]any{{"area": "No institution"}}), http.StatusBadRequest)
+	if r = decode[resumeOut](t, a.get("/api/resume")); len(r.Education) != 1 || r.Education[0]["institution"] != "Only" {
+		t.Fatalf("education after replace = %+v", r.Education)
+	}
+	null := httptest.NewRequest(http.MethodPut, "/api/admin/resume/certificates", strings.NewReader("null"))
+	null.Header.Set("Authorization", "Bearer "+adminKey)
+	null.Header.Set("Content-Type", "application/json")
+	wantStatus(t, a.do(null), http.StatusOK)
+	if r = decode[resumeOut](t, a.get("/api/resume")); r.Certificates == nil || len(r.Certificates) != 0 {
+		t.Fatalf("null certificates should read back as [], got %+v", r.Certificates)
+	}
+	wantStatus(t, a.admin(http.MethodDelete, "/api/admin/resume/education", nil), http.StatusNoContent)
+	wantStatus(t, a.admin(http.MethodDelete, "/api/admin/resume/certificates", nil), http.StatusNoContent)
+	if r = decode[resumeOut](t, a.get("/api/resume")); len(r.Education) != 0 || len(r.Certificates) != 0 {
+		t.Fatalf("sections should be empty after delete: %+v %+v", r.Education, r.Certificates)
+	}
+
+	anon := httptest.NewRequest(http.MethodPut, "/api/admin/resume/basics", strings.NewReader(`{"name":"Mallory"}`))
+	anon.Header.Set("Content-Type", "application/json")
+	wantStatus(t, a.do(anon), http.StatusUnauthorized)
+	wantStatus(t, a.admin(http.MethodDelete, "/api/admin/resume/basics", nil), http.StatusNoContent)
+	if strings.Contains(a.get("/api/resume").Body.String(), `"basics"`) {
+		t.Fatal("basics should be gone")
+	}
 }
