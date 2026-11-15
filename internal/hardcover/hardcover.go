@@ -1,4 +1,4 @@
-// Package hardcover reports what the site owner is currently reading.
+// Package hardcover reports what the site owner is reading and has read.
 package hardcover
 
 import (
@@ -24,21 +24,47 @@ const (
 	fetchTimeout = 10 * time.Second
 )
 
-// status_id 2 is "Currently Reading". The cached_* JSON fields keep the query
-// shallow, because Hardcover limits query depth.
-const query = `query CurrentlyReading {
+// status_id 2 is "Currently Reading" and 3 is "Read". The cached_* JSON fields keep the query
+// shallow, because Hardcover limits query depth. Progress lives on the latest
+// read, and page counts are taken from the edition being read when known.
+const currentQuery = `query CurrentlyReading {
   me {
     user_books(where: {status_id: {_eq: 2}}) {
-      book { title slug cached_image cached_contributors }
+      book { title slug pages cached_image cached_contributors }
+      edition { pages }
+      user_book_reads(order_by: {id: desc}, limit: 1) {
+        progress_pages
+        edition { pages }
+      }
     }
   }
 }`
+
+// RecentLimit is how many finished books RecentlyRead returns.
+const RecentLimit = 5
+
+// Books marked read without a date sort last.
+var recentQuery = fmt.Sprintf(`query RecentlyRead {
+  me {
+    user_books(where: {status_id: {_eq: 3}}, order_by: [{last_read_date: desc_nulls_last}, {id: desc}], limit: %d) {
+      last_read_date
+      book { title slug pages cached_image cached_contributors }
+      edition { pages }
+    }
+  }
+}`, RecentLimit)
 
 type Book struct {
 	Title    string   `json:"title"`
 	Authors  []string `json:"authors"`
 	CoverURL string   `json:"cover_url,omitempty"`
 	URL      string   `json:"url,omitempty"`
+	// PagesRead and PagesTotal are omitted when Hardcover does not know them.
+	PagesRead  *int `json:"pages_read,omitempty"`
+	PagesTotal *int `json:"pages_total,omitempty"`
+	// FinishedOn is the YYYY-MM-DD date a recently read book was finished,
+	// omitted when Hardcover has no date.
+	FinishedOn string `json:"finished_on,omitempty"`
 }
 
 // Reading is the public response. Available is false when Hardcover could not
@@ -53,9 +79,14 @@ type Client struct {
 	http            *http.Client
 	log             *slog.Logger
 
-	mu          sync.Mutex // held across fetches so concurrent visitors share one call
-	cached      Reading
-	cachedUntil time.Time
+	current, recent shelf
+}
+
+// shelf caches one query's result.
+type shelf struct {
+	mu    sync.Mutex // held across fetches so concurrent visitors share one call
+	value Reading
+	until time.Time
 }
 
 // New creates a client. endpoint may be empty to use Hardcover's API.
@@ -68,32 +99,42 @@ func New(token, endpoint string, log *slog.Logger) *Client {
 	return &Client{endpoint: endpoint, token: token, http: &http.Client{Timeout: fetchTimeout}, log: log}
 }
 
-// CurrentlyReading returns the cached list, refreshing it when stale. After a
-// failure the last good list is kept, since reading changes slowly.
+// CurrentlyReading returns the books on the "Currently Reading" shelf.
 func (c *Client) CurrentlyReading() Reading {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if time.Now().Before(c.cachedUntil) {
-		return c.cached
+	return c.load(&c.current, currentQuery)
+}
+
+// RecentlyRead returns the last RecentLimit books finished, newest first.
+func (c *Client) RecentlyRead() Reading {
+	return c.load(&c.recent, recentQuery)
+}
+
+// load returns the shelf's cached list, refreshing it when stale. After a
+// failure the last good list is kept, since reading changes slowly.
+func (c *Client) load(s *shelf, query string) Reading {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if time.Now().Before(s.until) {
+		return s.value
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), fetchTimeout)
 	defer cancel()
 
-	books, err := c.fetch(ctx)
+	books, err := c.fetch(ctx, query)
 	if err != nil {
 		c.log.Warn("hardcover lookup failed", "error", err)
-		c.cachedUntil = time.Now().Add(failureTTL)
-		if !c.cached.Available {
-			c.cached = Reading{Books: []Book{}}
+		s.until = time.Now().Add(failureTTL)
+		if !s.value.Available {
+			s.value = Reading{Books: []Book{}}
 		}
-		return c.cached
+		return s.value
 	}
-	c.cached = Reading{Available: true, Books: books}
-	c.cachedUntil = time.Now().Add(cacheTTL)
-	return c.cached
+	s.value = Reading{Available: true, Books: books}
+	s.until = time.Now().Add(cacheTTL)
+	return s.value
 }
 
-func (c *Client) fetch(ctx context.Context) ([]Book, error) {
+func (c *Client) fetch(ctx context.Context, query string) ([]Book, error) {
 	payload, err := json.Marshal(map[string]string{"query": query})
 	if err != nil {
 		return nil, err
@@ -131,14 +172,25 @@ func (c *Client) fetch(ctx context.Context) ([]Book, error) {
 	return parseMe(body.Data.Me)
 }
 
+type edition struct {
+	Pages *int `json:"pages"`
+}
+
 type userBooks struct {
 	UserBooks []struct {
-		Book struct {
+		LastReadDate string `json:"last_read_date"`
+		Book         struct {
 			Title              string          `json:"title"`
 			Slug               string          `json:"slug"`
+			Pages              *int            `json:"pages"`
 			CachedImage        json.RawMessage `json:"cached_image"`
 			CachedContributors json.RawMessage `json:"cached_contributors"`
 		} `json:"book"`
+		Edition *edition `json:"edition"`
+		Reads   []struct {
+			ProgressPages *int     `json:"progress_pages"`
+			Edition       *edition `json:"edition"`
+		} `json:"user_book_reads"`
 	} `json:"user_books"`
 }
 
@@ -167,16 +219,49 @@ func parseMe(raw json.RawMessage) ([]Book, error) {
 	books := []Book{}
 	for _, ub := range users[0].UserBooks {
 		b := Book{
-			Title:    ub.Book.Title,
-			Authors:  parseAuthors(ub.Book.CachedContributors),
-			CoverURL: parseImage(ub.Book.CachedImage),
+			Title:      ub.Book.Title,
+			Authors:    parseAuthors(ub.Book.CachedContributors),
+			CoverURL:   parseImage(ub.Book.CachedImage),
+			FinishedOn: dateOnly(ub.LastReadDate),
 		}
 		if ub.Book.Slug != "" {
 			b.URL = bookBaseURL + ub.Book.Slug
 		}
+		var readEdition *edition
+		if len(ub.Reads) > 0 {
+			b.PagesRead = ub.Reads[0].ProgressPages
+			readEdition = ub.Reads[0].Edition
+		}
+		b.PagesTotal = firstPositive(pagesOf(readEdition), pagesOf(ub.Edition), ub.Book.Pages)
 		books = append(books, b)
 	}
 	return books, nil
+}
+
+// dateOnly trims a timestamp to its date, in case Hardcover returns one.
+func dateOnly(s string) string {
+	if len(s) > len("2006-01-02") {
+		return s[:len("2006-01-02")]
+	}
+	return s
+}
+
+func pagesOf(e *edition) *int {
+	if e == nil {
+		return nil
+	}
+	return e.Pages
+}
+
+// firstPositive skips missing and zero page counts, which Hardcover uses for
+// editions it has no count for.
+func firstPositive(counts ...*int) *int {
+	for _, n := range counts {
+		if n != nil && *n > 0 {
+			return n
+		}
+	}
+	return nil
 }
 
 // The cached_* fields are free-form JSON, so a surprising shape loses the

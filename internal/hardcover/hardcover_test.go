@@ -12,8 +12,9 @@ import (
 	"time"
 )
 
-const book = `{"book":{"title":"Dune","slug":"dune","cached_image":{"url":"http://img/dune"},
-	"cached_contributors":[{"author":{"name":"Frank Herbert"},"contribution":null}]}}`
+const book = `{"book":{"title":"Dune","slug":"dune","pages":412,"cached_image":{"url":"http://img/dune"},
+	"cached_contributors":[{"author":{"name":"Frank Herbert"},"contribution":null}]},
+	"edition":{"pages":600},"user_book_reads":[{"progress_pages":150,"edition":{"pages":500}}]}`
 
 func setup(t *testing.T, token string, handler http.HandlerFunc) *Client {
 	t.Helper()
@@ -41,6 +42,9 @@ func TestParsesBothShapesOfMe(t *testing.T) {
 				len(b.Authors) != 1 || b.Authors[0] != "Frank Herbert" {
 				t.Fatalf("book = %+v", b)
 			}
+			if b.PagesRead == nil || *b.PagesRead != 150 || b.PagesTotal == nil || *b.PagesTotal != 500 {
+				t.Fatalf("pages = %v / %v, want 150 / 500 from the read's edition", b.PagesRead, b.PagesTotal)
+			}
 		})
 	}
 }
@@ -67,6 +71,88 @@ func TestSendsTokenAndQuery(t *testing.T) {
 		if !r.Available || r.Books == nil || len(r.Books) != 0 {
 			t.Fatalf("empty shelf = %+v", r)
 		}
+	}
+}
+
+func TestPageCountFallbacks(t *testing.T) {
+	ptr := func(n int) *int { return &n }
+	for name, tc := range map[string]struct {
+		entry       string
+		read, total *int
+	}{
+		"shelved edition": {`"edition":{"pages":300},"user_book_reads":[{"progress_pages":0,"edition":null}]`, ptr(0), ptr(300)},
+		"book pages":      {`"edition":{"pages":0},"user_book_reads":[{"progress_pages":20,"edition":{"pages":null}}]`, ptr(20), ptr(412)},
+		"no read":         {`"edition":null,"user_book_reads":[]`, nil, ptr(412)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			body := `{"data":{"me":[{"user_books":[{"book":{"title":"Dune","pages":412},` + tc.entry + `}]}]}}`
+			b := setup(t, "tok", respond(body)).CurrentlyReading().Books[0]
+			eq := func(got, want *int) bool {
+				return (got == nil && want == nil) || (got != nil && want != nil && *got == *want)
+			}
+			if !eq(b.PagesRead, tc.read) || !eq(b.PagesTotal, tc.total) {
+				t.Fatalf("pages = %v / %v", b.PagesRead, b.PagesTotal)
+			}
+		})
+	}
+}
+
+func TestRecentlyRead(t *testing.T) {
+	var sent string
+	c := setup(t, "tok", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Query string `json:"query"`
+		}
+		json.NewDecoder(r.Body).Decode(&body)
+		sent = body.Query
+		io.WriteString(w, `{"data":{"me":[{"user_books":[
+			{"last_read_date":"2026-10-30","book":{"title":"Dune","slug":"dune","pages":412,"cached_contributors":[{"author":{"name":"Frank Herbert"}}]},"edition":{"pages":500}},
+			{"last_read_date":"2026-09-01T00:00:00+00:00","book":{"title":"Emma","pages":0}},
+			{"last_read_date":null,"book":{"title":"Undated"}}]}]}}`)
+	})
+	r := c.RecentlyRead()
+	for _, want := range []string{"status_id: {_eq: 3}", "last_read_date: desc_nulls_last", "limit: 5"} {
+		if !strings.Contains(sent, want) {
+			t.Fatalf("query lacks %q: %s", want, sent)
+		}
+	}
+	if !r.Available || len(r.Books) != 3 {
+		t.Fatalf("recent = %+v", r)
+	}
+	dune, emma, undated := r.Books[0], r.Books[1], r.Books[2]
+	if dune.Title != "Dune" || dune.FinishedOn != "2026-10-30" || dune.Authors[0] != "Frank Herbert" ||
+		dune.PagesTotal == nil || *dune.PagesTotal != 500 || dune.PagesRead != nil {
+		t.Fatalf("dune = %+v", dune)
+	}
+	if emma.FinishedOn != "2026-09-01" || emma.PagesTotal != nil || undated.FinishedOn != "" {
+		t.Fatalf("emma = %+v, undated = %+v", emma, undated)
+	}
+}
+
+func TestShelvesCacheSeparately(t *testing.T) {
+	var calls atomic.Int32
+	c := setup(t, "tok", func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		var body struct {
+			Query string `json:"query"`
+		}
+		json.NewDecoder(r.Body).Decode(&body)
+		title := "Current"
+		if strings.Contains(body.Query, "RecentlyRead") {
+			title = "Finished"
+		}
+		io.WriteString(w, `{"data":{"me":[{"user_books":[{"book":{"title":"`+title+`"}}]}]}}`)
+	})
+	for i := 0; i < 2; i++ {
+		if got := c.CurrentlyReading().Books[0].Title; got != "Current" {
+			t.Fatalf("current = %s", got)
+		}
+		if got := c.RecentlyRead().Books[0].Title; got != "Finished" {
+			t.Fatalf("recent = %s", got)
+		}
+	}
+	if calls.Load() != 2 {
+		t.Fatalf("calls = %d, want one per shelf", calls.Load())
 	}
 }
 
@@ -112,12 +198,12 @@ func TestCachesAndKeepsLastGoodList(t *testing.T) {
 		t.Fatalf("calls = %d", calls.Load())
 	}
 	fail.Store(true)
-	c.cachedUntil = time.Time{}
+	c.current.until = time.Time{}
 	r := c.CurrentlyReading()
 	if calls.Load() != 2 || !r.Available || len(r.Books) != 1 {
 		t.Fatalf("calls=%d reading=%+v", calls.Load(), r)
 	}
-	if wait := time.Until(c.cachedUntil); wait > failureTTL {
+	if wait := time.Until(c.current.until); wait > failureTTL {
 		t.Fatalf("failure cached too long: %v", wait)
 	}
 }

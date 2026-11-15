@@ -509,6 +509,11 @@ func TestNowEndpointsWithoutIntegrations(t *testing.T) {
 	if !strings.Contains(rec.Body.String(), `"books":[]`) {
 		t.Fatalf("reading: %s", rec.Body)
 	}
+	rec = a.get("/api/now/recently-read")
+	wantStatus(t, rec, http.StatusOK)
+	if !strings.Contains(rec.Body.String(), `"available":false`) || !strings.Contains(rec.Body.String(), `"books":[]`) {
+		t.Fatalf("recently read: %s", rec.Body)
+	}
 	wantStatus(t, a.admin(http.MethodPost, "/api/admin/spotify/authorize", nil), http.StatusServiceUnavailable)
 	wantStatus(t, a.get("/healthz"), http.StatusOK)
 }

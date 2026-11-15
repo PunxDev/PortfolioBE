@@ -71,6 +71,7 @@ func New(d Deps) *echo.Echo {
 	pub.GET("/resume", s.getResume)
 	pub.GET("/now/listening", s.nowListening)
 	pub.GET("/now/reading", s.nowReading)
+	pub.GET("/now/recently-read", s.recentlyRead)
 	pub.GET("/spotify/callback", s.spotifyCallback)
 
 	// Authentication runs first so anonymous callers cannot send large bodies.

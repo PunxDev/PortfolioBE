@@ -2628,6 +2628,41 @@
           "response": []
         },
         {
+          "name": "Recently read",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "pm.test('Has at most 5 books', () => { const b = pm.response.json(); pm.expect(b.available).to.be.a('boolean'); pm.expect(b.books).to.be.an('array'); pm.expect(b.books.length).to.be.at.most(5); });"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/now/recently-read",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "now",
+                "recently-read"
+              ]
+            },
+            "description": "Always 200. Up to 5 finished books, newest first. `available: false` means Hardcover is not set up or could not be reached.",
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "response": []
+        },
+        {
           "name": "Spotify status",
           "event": [
             {

@@ -40,6 +40,7 @@ All routes are `GET`.
 | `/api/resume` | Everything above in the [JSON Resume](https://jsonresume.org/schema) format |
 | `/api/now/listening` | Current Spotify track |
 | `/api/now/reading` | Books currently being read on Hardcover |
+| `/api/now/recently-read` | The 5 books most recently finished on Hardcover, newest first |
 | `/uploads/:file` | Project photos, from a project's `photo_url`. Fetched from the bucket, and cacheable for a year |
 | `/healthz` | Health check |
 
@@ -53,6 +54,10 @@ A project's `post.path` is the site route of its linked post, for example `/blog
 - `projects` uses the demo link as `url` when there is one, and the repository link otherwise. `repository` always holds the repository link. It isn't in the schema either.
 
 The `/api/now/*` routes always answer `200`. Check `available`: `false` means the service is not set up or could not be reached, while `true` with no track or books means nothing is playing or being read.
+
+Each book from `/api/now/reading` has `pages_read` and `pages_total` for showing progress. `pages_total` is the page count of the edition being read, which Hardcover also uses for its own percentage. Either field is left out when Hardcover doesn't know it, so check both before dividing.
+
+Books from `/api/now/recently-read` have the same fields, plus `finished_on` (`YYYY-MM-DD`), the last date the book was finished. They have no `pages_read`. Books marked read without a date come last and have no `finished_on`.
 
 ## Admin API
 

@@ -10,7 +10,7 @@ import (
 	"portfolio/internal/spotify"
 )
 
-// Both "now" endpoints answer 200 even when the upstream service is down, with
+// The "now" endpoints answer 200 even when the upstream service is down, with
 // available=false, so a widget failure never looks like a site failure.
 
 func (s *server) nowListening(c echo.Context) error {
@@ -25,6 +25,13 @@ func (s *server) nowReading(c echo.Context) error {
 		return c.JSON(http.StatusOK, hardcover.Reading{Books: []hardcover.Book{}})
 	}
 	return c.JSON(http.StatusOK, s.Hardcover.CurrentlyReading())
+}
+
+func (s *server) recentlyRead(c echo.Context) error {
+	if s.Hardcover == nil {
+		return c.JSON(http.StatusOK, hardcover.Reading{Books: []hardcover.Book{}})
+	}
+	return c.JSON(http.StatusOK, s.Hardcover.RecentlyRead())
 }
 
 func (s *server) spotifyAuthorize(c echo.Context) error {
