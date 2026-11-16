@@ -39,6 +39,7 @@ All routes are `GET`.
 | `/api/work` | Work history, current roles first |
 | `/api/resume` | Everything above in the [JSON Resume](https://jsonresume.org/schema) format |
 | `/api/now/listening` | Current Spotify track |
+| `/api/now/recently-played` | The 10 tracks most recently played on Spotify, newest first |
 | `/api/now/reading` | Books currently being read on Hardcover |
 | `/api/now/recently-read` | The 5 books most recently finished on Hardcover, newest first |
 | `/uploads/:file` | Project photos, from a project's `photo_url`. Fetched from the bucket, and cacheable for a year |
@@ -49,13 +50,15 @@ A project's `post.path` is the site route of its linked post, for example `/blog
 `/api/resume` follows JSON Resume v1.0.0. It is built from the same records as the other routes:
 
 - `basics`, `education` and `certificates` come from the admin endpoints below. `basics` is left out until it has been set, and the other two are empty lists.
-- `work` is the work history. Top-level list items in a description become `highlights`, and the rest becomes the plain-text `summary`. A current role has no `endDate`. Each job's skills are listed as `keywords`, which the schema allows but doesn't define for jobs.
+- `work` is the work history. Top-level list items in a description become `highlights`, and the rest becomes the plain-text `summary`. A current role has no `endDate`. Each job's skills are listed as `keywords`, which the schema allows but doesn't define for jobs. `employmentType` and `startup` aren't in the schema either, and use the same values as `/api/work`.
 - `skills` has one entry per category that has skills, with the skill names as `keywords`.
 - `projects` uses the demo link as `url` when there is one, and the repository link otherwise. `repository` always holds the repository link. It isn't in the schema either.
 
 The `/api/now/*` routes always answer `200`. Check `available`: `false` means the service is not set up or could not be reached, while `true` with no track or books means nothing is playing or being read.
 
 Each book from `/api/now/reading` has `pages_read` and `pages_total` for showing progress. `pages_total` is the page count of the edition being read, which Hardcover also uses for its own percentage. Either field is left out when Hardcover doesn't know it, so check both before dividing.
+
+Tracks from `/api/now/recently-played` have the same fields as the `/api/now/listening` track, without `progress_ms`, plus `played_at` (an RFC 3339 UTC timestamp). Spotify leaves out podcast episodes, and a track usually appears only after about 30 seconds of play. A track played twice appears twice.
 
 Books from `/api/now/recently-read` have the same fields, plus `finished_on` (`YYYY-MM-DD`), the last date the book was finished. They have no `pages_read`. Books marked read without a date come last and have no `finished_on`.
 
@@ -138,12 +141,14 @@ curl -X POST localhost:8080/api/admin/work \
     "company_url": "https://acme.example",
     "start_date": "2022-03",
     "end_date": null,
+    "employment_type": "full_time",
+    "startup": true,
     "description": "- Built things\n- Led **other** things",
     "skills": ["go"]
   }'
 ```
 
-Dates use `YYYY-MM`, and a `null` `end_date` marks a current role. `description` is markdown. `PUT /api/admin/work/:id` replaces an entry and `DELETE /api/admin/work/:id` removes it.
+Dates use `YYYY-MM`, and a `null` `end_date` marks a current role. `employment_type` is `full_time` or `part_time`, and defaults to `full_time`. `startup` marks a role at a startup, and defaults to `false`. `description` is markdown. `PUT /api/admin/work/:id` replaces an entry and `DELETE /api/admin/work/:id` removes it. Because `PUT` replaces the whole entry, leaving out `employment_type` or `startup` resets them to their defaults.
 
 ### Resume basics
 
@@ -200,13 +205,15 @@ Each takes a list, which replaces the saved one, and the order you send is the o
 
 **You need to repeat step 3 about every six months**, because Spotify expires refresh tokens six months after authorization. `GET /api/admin/spotify/status` shows the `reauthorize_by` date. When the token expires, the widget reports `available: false` and the server logs an error.
 
+`/api/now/recently-played` needs the `user-read-recently-played` scope, which was added after the first release. If you connected before then, `GET /api/admin/spotify/status` lists it under `missing_scopes`, and the route reports `available: false`. Repeat step 3 to fix it. `missing_scopes` appears once Spotify has reported the granted scopes, at the latest after the next token refresh (within an hour).
+
 The refresh token is stored unencrypted in the database's `settings` table.
 
 ## Hardcover setup
 
 Copy your API token from [Hardcover's settings](https://hardcover.app/settings) into `HARDCOVER_API_TOKEN` and restart. Third-party sources report that tokens expire after a year, so if the widget stops working, check the server log and replace the token.
 
-Results are cached for 15 minutes, and Spotify results for 20 seconds, so visitor traffic does not reach either service's rate limits.
+Results are cached for 15 minutes, the current Spotify track for 20 seconds, and recently played tracks for 1 minute, so visitor traffic does not reach either service's rate limits.
 
 ## Postman
 

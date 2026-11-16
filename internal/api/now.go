@@ -1,6 +1,8 @@
 package api
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"net/http"
 
@@ -18,6 +20,13 @@ func (s *server) nowListening(c echo.Context) error {
 		return c.JSON(http.StatusOK, spotify.NowPlaying{})
 	}
 	return c.JSON(http.StatusOK, s.Spotify.NowPlaying())
+}
+
+func (s *server) recentlyPlayed(c echo.Context) error {
+	if s.Spotify == nil {
+		return c.JSON(http.StatusOK, spotify.RecentlyPlayed{Tracks: []spotify.PlayedTrack{}})
+	}
+	return c.JSON(http.StatusOK, s.Spotify.RecentlyPlayed())
 }
 
 func (s *server) nowReading(c echo.Context) error {
@@ -42,7 +51,15 @@ func (s *server) spotifyAuthorize(c echo.Context) error {
 	if err != nil {
 		return err
 	}
-	return c.JSON(http.StatusOK, map[string]string{"authorize_url": url})
+	// The URL is usually copied out of a terminal, so keep "&" literal rather
+	// than the default "&", which Spotify would not decode.
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(map[string]string{"authorize_url": url}); err != nil {
+		return err
+	}
+	return c.JSONBlob(http.StatusOK, buf.Bytes())
 }
 
 func (s *server) spotifyStatus(c echo.Context) error {

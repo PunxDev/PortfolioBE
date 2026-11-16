@@ -1441,7 +1441,8 @@
                   "pm.collectionVariables.set('workId', body.id);",
                   "pm.test(\"Null end date means current\", () => { pm.expect(body.current).to.eql(true); });",
                   "pm.test(\"Description is rendered\", () => { pm.expect(body.description_html).to.include('<strong>other</strong>'); });",
-                  "pm.test(\"Has the skill\", () => { pm.expect(body.skills.map(s => s.slug)).to.include(pm.collectionVariables.get('skillSlug')); });"
+                  "pm.test(\"Has the skill\", () => { pm.expect(body.skills.map(s => s.slug)).to.include(pm.collectionVariables.get('skillSlug')); });",
+                  "pm.test(\"Has the employment details\", () => { pm.expect(body.employment_type).to.eql('part_time'); pm.expect(body.startup).to.eql(true); });"
                 ]
               }
             }
@@ -1468,7 +1469,7 @@
             "description": "`company`, `title` and `start_date` are required. `description` is markdown. `skills` are skill slugs.",
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"company\": \"Postman Co {{runId}}\",\n  \"title\": \"Software Engineer\",\n  \"location\": \"Remote\",\n  \"company_url\": \"https://example.com\",\n  \"start_date\": \"2022-03\",\n  \"end_date\": null,\n  \"description\": \"- Built things\\n- Led **other** things\",\n  \"skills\": [\n    \"{{skillSlug}}\"\n  ]\n}",
+              "raw": "{\n  \"company\": \"Postman Co {{runId}}\",\n  \"title\": \"Software Engineer\",\n  \"location\": \"Remote\",\n  \"company_url\": \"https://example.com\",\n  \"start_date\": \"2022-03\",\n  \"end_date\": null,\n  \"employment_type\": \"part_time\",\n  \"startup\": true,\n  \"description\": \"- Built things\\n- Led **other** things\",\n  \"skills\": [\n    \"{{skillSlug}}\"\n  ]\n}",
               "options": {
                 "raw": {
                   "language": "json"
@@ -1488,7 +1489,8 @@
                 "exec": [
                   "pm.test('Status is 200', () => pm.response.to.have.status(200));",
                   "const body = pm.response.json();",
-                  "pm.test(\"Is no longer current\", () => { pm.expect(body.current).to.eql(false); pm.expect(body.end_date).to.eql('2024-06'); });"
+                  "pm.test(\"Is no longer current\", () => { pm.expect(body.current).to.eql(false); pm.expect(body.end_date).to.eql('2024-06'); });",
+                  "pm.test(\"Employment type changed\", () => { pm.expect(body.employment_type).to.eql('full_time'); pm.expect(body.startup).to.eql(true); });"
                 ]
               }
             }
@@ -1516,7 +1518,7 @@
             "description": "Replaces the whole entry.",
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"company\": \"Postman Co {{runId}}\",\n  \"title\": \"Senior Software Engineer\",\n  \"start_date\": \"2022-03\",\n  \"end_date\": \"2024-06\",\n  \"description\": \"Updated\",\n  \"skills\": [\n    \"{{skillSlug}}\"\n  ]\n}",
+              "raw": "{\n  \"company\": \"Postman Co {{runId}}\",\n  \"title\": \"Senior Software Engineer\",\n  \"start_date\": \"2022-03\",\n  \"end_date\": \"2024-06\",\n  \"employment_type\": \"full_time\",\n  \"startup\": true,\n  \"description\": \"Updated\",\n  \"skills\": [\n    \"{{skillSlug}}\"\n  ]\n}",
               "options": {
                 "raw": {
                   "language": "json"
@@ -1652,6 +1654,51 @@
             "body": {
               "mode": "raw",
               "raw": "{\n  \"start_date\": \"2024-01\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Employment type must be known",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 400', () => pm.response.to.have.status(400));",
+                  "pm.test('Error mentions \"employment_type\"', () => pm.expect(pm.response.json().message).to.include(\"employment_type\"));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/admin/work",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "admin",
+                "work"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"company\": \"Bad type\",\n  \"title\": \"Engineer\",\n  \"start_date\": \"2024-01\",\n  \"employment_type\": \"contract\"\n}",
               "options": {
                 "raw": {
                   "language": "json"
@@ -2522,6 +2569,7 @@
                   "pm.test(\"Includes the work entry\", () => { pm.expect(job).to.be.an('object'); });",
                   "pm.test(\"Bullets become highlights\", () => { pm.expect(job.highlights).to.include('Led other things'); });",
                   "pm.test(\"Skills are keywords\", () => { pm.expect(job.keywords).to.be.an('array').that.is.not.empty; });",
+                  "pm.test(\"Has the employment details\", () => { pm.expect(job.employmentType).to.eql('full_time'); pm.expect(job.startup).to.eql(true); });",
                   "pm.test(\"Has skills and projects\", () => { pm.expect(body.skills).to.be.an('array').that.is.not.empty; pm.expect(body.projects).to.be.an('array').that.is.not.empty; });",
                   "pm.test(\"Has the education\", () => { pm.expect(body.education.map(e => e.institution)).to.include('Postman University ' + pm.collectionVariables.get('runId')); });",
                   "pm.test(\"Has the certificates\", () => { pm.expect(body.certificates.map(e => e.name)).to.include('Postman Certificate ' + pm.collectionVariables.get('runId')); });"
@@ -2590,6 +2638,40 @@
             }
           },
           "response": []
+        },
+        {
+          "name": "Recently played",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "pm.test('Has at most 10 tracks', () => { const b = pm.response.json(); pm.expect(b.available).to.be.a('boolean'); pm.expect(b.tracks).to.be.an('array'); pm.expect(b.tracks.length).to.be.at.most(10); b.tracks.forEach(t => pm.expect(t.played_at).to.be.a('string')); });"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/now/recently-played",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "now",
+                "recently-played"
+              ]
+            },
+            "description": "Always 200. Up to 10 tracks, newest first. `available: false` means Spotify is not set up, could not be reached, or the token lacks the `user-read-recently-played` scope.",
+            "auth": {
+              "type": "noauth"
+            }
+          }
         },
         {
           "name": "Now reading",

@@ -16,6 +16,7 @@ import (
 
 	"portfolio/internal/photos"
 	"portfolio/internal/photos/photostest"
+	"portfolio/internal/spotify"
 	"portfolio/internal/store"
 	"portfolio/internal/storetest"
 )
@@ -449,7 +450,8 @@ func TestWorkHistory(t *testing.T) {
 	}
 	wantStatus(t, create(map[string]any{"company": "Old", "title": "Dev", "start_date": "2018-01", "end_date": "2020-06",
 		"description": "- Built **things**", "skills": []string{"go"}}), http.StatusCreated)
-	wantStatus(t, create(map[string]any{"company": "Mid", "title": "Dev", "start_date": "2020-07", "end_date": "2023-01"}), http.StatusCreated)
+	wantStatus(t, create(map[string]any{"company": "Mid", "title": "Dev", "start_date": "2020-07", "end_date": "2023-01",
+		"employment_type": "part_time", "startup": true}), http.StatusCreated)
 	wantStatus(t, create(map[string]any{"company": "Now", "title": "Lead", "start_date": "2023-02"}), http.StatusCreated)
 
 	got := decode[[]store.WorkEntry](t, a.get("/api/work"))
@@ -459,20 +461,26 @@ func TestWorkHistory(t *testing.T) {
 	if !strings.Contains(got[2].DescriptionHTML, "<strong>things</strong>") || len(got[2].Skills) != 1 {
 		t.Fatalf("entry = %+v", got[2])
 	}
+	if got[1].EmploymentType != store.PartTime || !got[1].Startup || got[2].EmploymentType != store.FullTime || got[2].Startup {
+		t.Fatalf("employment: mid = %+v, old = %+v", got[1], got[2])
+	}
 
 	wantStatus(t, create(map[string]any{"title": "Dev", "start_date": "2020-01"}), http.StatusBadRequest)
 	wantStatus(t, create(map[string]any{"company": "X", "title": "Dev", "start_date": "2020"}), http.StatusBadRequest)
 	wantStatus(t, create(map[string]any{"company": "X", "title": "Dev", "start_date": "2020-05", "end_date": "2020-01"}), http.StatusBadRequest)
 	wantStatus(t, create(map[string]any{"company": "X", "title": "Dev", "start_date": "2020-05", "skills": []string{"cobol"}}), http.StatusBadRequest)
+	wantStatus(t, create(map[string]any{"company": "X", "title": "Dev", "start_date": "2020-05", "employment_type": "contract"}), http.StatusBadRequest)
+	wantStatus(t, create(map[string]any{"company": "X", "title": "Dev", "start_date": "2020-05", "startup": "yes"}), http.StatusBadRequest)
 	if n := len(decode[[]store.WorkEntry](t, a.get("/api/work"))); n != 3 {
 		t.Fatalf("failed create persisted a row: %d", n)
 	}
 
 	path := fmt.Sprintf("/api/admin/work/%d", got[0].ID)
-	rec := a.admin(http.MethodPut, path, map[string]any{"company": "Now", "title": "Lead", "start_date": "2023-02", "end_date": "2024-01"})
+	rec := a.admin(http.MethodPut, path, map[string]any{"company": "Now", "title": "Lead", "start_date": "2023-02", "end_date": "2024-01",
+		"employment_type": "part_time", "startup": true})
 	wantStatus(t, rec, http.StatusOK)
-	if decode[store.WorkEntry](t, rec).Current {
-		t.Fatal("role should have ended")
+	if e := decode[store.WorkEntry](t, rec); e.Current || e.EmploymentType != store.PartTime || !e.Startup {
+		t.Fatalf("updated entry = %+v", e)
 	}
 	wantStatus(t, a.admin(http.MethodDelete, path, nil), http.StatusNoContent)
 	wantStatus(t, a.admin(http.MethodDelete, path, nil), http.StatusNotFound)
@@ -504,6 +512,11 @@ func TestNowEndpointsWithoutIntegrations(t *testing.T) {
 	if !strings.Contains(rec.Body.String(), `"available":false`) {
 		t.Fatalf("listening: %s", rec.Body)
 	}
+	rec = a.get("/api/now/recently-played")
+	wantStatus(t, rec, http.StatusOK)
+	if !strings.Contains(rec.Body.String(), `"available":false`) || !strings.Contains(rec.Body.String(), `"tracks":[]`) {
+		t.Fatalf("recently played: %s", rec.Body)
+	}
 	rec = a.get("/api/now/reading")
 	wantStatus(t, rec, http.StatusOK)
 	if !strings.Contains(rec.Body.String(), `"books":[]`) {
@@ -518,6 +531,18 @@ func TestNowEndpointsWithoutIntegrations(t *testing.T) {
 	wantStatus(t, a.get("/healthz"), http.StatusOK)
 }
 
+func TestSpotifyAuthorizeURLIsNotEscaped(t *testing.T) {
+	a := newApp(t, func(d *Deps) {
+		d.Spotify = spotify.New(spotify.Config{ClientID: "id", ClientSecret: "secret", RedirectURI: "http://127.0.0.1/cb"}, d.Store, d.Logger)
+	})
+	rec := a.admin(http.MethodPost, "/api/admin/spotify/authorize", nil)
+	wantStatus(t, rec, http.StatusOK)
+	body := rec.Body.String()
+	if strings.Contains(body, `&`) || !strings.Contains(body, "&response_type=code") {
+		t.Fatalf("authorize URL should keep literal '&': %s", body)
+	}
+}
+
 func TestResume(t *testing.T) {
 	a := newApp(t)
 	seedSkills(t, a)
@@ -526,7 +551,8 @@ func TestResume(t *testing.T) {
 		"company": "Old", "title": "Dev", "company_url": "https://old.example", "start_date": "2018-01", "end_date": "2020-06",
 		"description": "Owned **billing**.\n\n- Cut costs\n- Shipped v2", "skills": []string{"go", "c"},
 	}), http.StatusCreated)
-	wantStatus(t, a.admin(http.MethodPost, "/api/admin/work", map[string]any{"company": "Now", "title": "Lead", "start_date": "2023-02"}), http.StatusCreated)
+	wantStatus(t, a.admin(http.MethodPost, "/api/admin/work", map[string]any{"company": "Now", "title": "Lead", "start_date": "2023-02",
+		"employment_type": "part_time", "startup": true}), http.StatusCreated)
 	wantStatus(t, a.project(map[string]string{"name": "Demo", "demo_url": "https://demo.example", "repo_url": "https://github.com/me/demo", "skills": "go"}), http.StatusCreated)
 	wantStatus(t, a.project(map[string]string{"name": "Repo only", "repo_url": "https://codeberg.org/me/repo"}), http.StatusCreated)
 
@@ -538,6 +564,8 @@ func TestResume(t *testing.T) {
 		Work         []struct {
 			Name, Position, URL, StartDate, EndDate, Summary string
 			Highlights, Keywords                             []string
+			EmploymentType                                   string
+			Startup                                          bool
 		} `json:"work"`
 		Skills []struct {
 			Name     string
@@ -560,12 +588,13 @@ func TestResume(t *testing.T) {
 		t.Fatalf("resume = %+v", r)
 	}
 	now, old := r.Work[0], r.Work[1]
-	if now.Name != "Now" || now.EndDate != "" || now.Highlights == nil || now.Keywords == nil {
+	if now.Name != "Now" || now.EndDate != "" || now.Highlights == nil || now.Keywords == nil ||
+		now.EmploymentType != "part_time" || !now.Startup {
 		t.Fatalf("current role = %+v", now)
 	}
 	if old.Position != "Dev" || old.URL != "https://old.example" || old.StartDate != "2018-01" || old.EndDate != "2020-06" ||
 		old.Summary != "Owned billing." || !reflect.DeepEqual(old.Highlights, []string{"Cut costs", "Shipped v2"}) ||
-		!reflect.DeepEqual(old.Keywords, []string{"C", "Go"}) {
+		!reflect.DeepEqual(old.Keywords, []string{"C", "Go"}) || old.EmploymentType != "full_time" || old.Startup {
 		t.Fatalf("past role = %+v", old)
 	}
 	if len(r.Skills) != 2 || r.Skills[0].Name != "Systems" || !reflect.DeepEqual(r.Skills[0].Keywords, []string{"C", "C#", "C++"}) {

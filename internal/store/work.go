@@ -5,6 +5,15 @@ import (
 	"database/sql"
 )
 
+// Employment types. The database only accepts these values.
+const (
+	FullTime = "full_time"
+	PartTime = "part_time"
+)
+
+// EmploymentTypes lists the accepted employment types.
+var EmploymentTypes = []string{FullTime, PartTime}
+
 type WorkEntry struct {
 	ID              int64   `json:"id"`
 	Company         string  `json:"company"`
@@ -14,6 +23,8 @@ type WorkEntry struct {
 	StartDate       string  `json:"start_date"`
 	EndDate         *string `json:"end_date"`
 	Current         bool    `json:"current"`
+	EmploymentType  string  `json:"employment_type"`
+	Startup         bool    `json:"startup"`
 	DescriptionMD   string  `json:"description_markdown"`
 	DescriptionHTML string  `json:"description_html"`
 	Skills          []Skill `json:"skills"`
@@ -24,18 +35,20 @@ type WorkEntry struct {
 type WorkInput struct {
 	Company, Title, Location, CompanyURL, StartDate string
 	EndDate                                         *string
+	EmploymentType                                  string
+	Startup                                         bool
 	DescriptionMD, DescriptionHTML                  string
 	Skills                                          []string
 }
 
 const workSelect = `SELECT id, company, title, location, company_url, start_date, end_date,
-	description_md, description_html, created_at, updated_at FROM work_history `
+	employment_type, startup, description_md, description_html, created_at, updated_at FROM work_history `
 
 func scanWork(row interface{ Scan(...any) error }) (WorkEntry, error) {
 	var w WorkEntry
 	var end sql.NullString
 	if err := row.Scan(&w.ID, &w.Company, &w.Title, &w.Location, &w.CompanyURL, &w.StartDate, &end,
-		&w.DescriptionMD, &w.DescriptionHTML, textTime{&w.CreatedAt}, textTime{&w.UpdatedAt}); err != nil {
+		&w.EmploymentType, &w.Startup, &w.DescriptionMD, &w.DescriptionHTML, textTime{&w.CreatedAt}, textTime{&w.UpdatedAt}); err != nil {
 		return w, err
 	}
 	if end.Valid {
@@ -51,9 +64,11 @@ func (s *Store) CreateWork(ctx context.Context, in WorkInput) (WorkEntry, error)
 	err := s.inTx(ctx, func(tx *sql.Tx) error {
 		ts := now()
 		err := tx.QueryRowContext(ctx, `INSERT INTO work_history
-			(company, title, location, company_url, start_date, end_date, description_md, description_html, created_at, updated_at)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9) RETURNING id`,
-			in.Company, in.Title, in.Location, in.CompanyURL, in.StartDate, in.EndDate, in.DescriptionMD, in.DescriptionHTML, ts).Scan(&id)
+			(company, title, location, company_url, start_date, end_date, employment_type, startup,
+			 description_md, description_html, created_at, updated_at)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $11) RETURNING id`,
+			in.Company, in.Title, in.Location, in.CompanyURL, in.StartDate, in.EndDate, in.EmploymentType, in.Startup,
+			in.DescriptionMD, in.DescriptionHTML, ts).Scan(&id)
 		if err != nil {
 			return err
 		}
@@ -68,8 +83,10 @@ func (s *Store) CreateWork(ctx context.Context, in WorkInput) (WorkEntry, error)
 func (s *Store) UpdateWork(ctx context.Context, id int64, in WorkInput) (WorkEntry, error) {
 	err := s.inTx(ctx, func(tx *sql.Tx) error {
 		res, err := tx.ExecContext(ctx, `UPDATE work_history SET company = $1, title = $2, location = $3, company_url = $4,
-			start_date = $5, end_date = $6, description_md = $7, description_html = $8, updated_at = $9 WHERE id = $10`,
-			in.Company, in.Title, in.Location, in.CompanyURL, in.StartDate, in.EndDate, in.DescriptionMD, in.DescriptionHTML, now(), id)
+			start_date = $5, end_date = $6, employment_type = $7, startup = $8, description_md = $9, description_html = $10,
+			updated_at = $11 WHERE id = $12`,
+			in.Company, in.Title, in.Location, in.CompanyURL, in.StartDate, in.EndDate, in.EmploymentType, in.Startup,
+			in.DescriptionMD, in.DescriptionHTML, now(), id)
 		if err != nil {
 			return err
 		}

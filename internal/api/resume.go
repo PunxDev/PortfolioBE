@@ -66,6 +66,9 @@ type resumeWork struct {
 	Summary    string   `json:"summary,omitempty"`
 	Highlights []string `json:"highlights"`
 	Keywords   []string `json:"keywords"` // not in the schema, which allows extra fields
+	// Also not in the schema. Same values as /api/work.
+	EmploymentType string `json:"employmentType"`
+	Startup        bool   `json:"startup"`
 }
 
 type resumeSkill struct {
@@ -156,6 +159,7 @@ func (s *server) getResume(c echo.Context) error {
 		entry := resumeWork{
 			Name: w.Company, Position: w.Title, URL: w.CompanyURL, Location: w.Location,
 			StartDate: w.StartDate, Summary: summary, Highlights: highlights, Keywords: skillNames(w.Skills),
+			EmploymentType: w.EmploymentType, Startup: w.Startup,
 		}
 		if w.EndDate != nil {
 			entry.EndDate = *w.EndDate

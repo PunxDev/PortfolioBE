@@ -291,7 +291,7 @@ To publish real content, use the requests in `README.md` with `https://api.examp
    curl -X POST https://api.example.com/api/admin/spotify/authorize -H "Authorization: Bearer $ADMIN_API_KEY"
    ```
 
-4. Check that it worked. `connected` should be `true`, and `reauthorize_by` is when you need to repeat step 3:
+4. Check that it worked. `connected` should be `true`, there should be no `missing_scopes`, and `reauthorize_by` is when you need to repeat step 3:
 
    ```sh
    curl https://api.example.com/api/admin/spotify/status -H "Authorization: Bearer $ADMIN_API_KEY"
@@ -387,6 +387,7 @@ Neon suspends the database after a few minutes with no queries, and starts it ag
 | Browser reports a CORS error | The front end's address isn't an exact match in `CORS_ALLOWED_ORIGINS`, including `https://` and `www` |
 | `401` on admin routes | The key is wrong, or the `Bearer ` prefix is missing |
 | `/api/now/listening` shows `available: false` | Spotify isn't connected, or the token expired. Check `/api/admin/spotify/status` and the logs |
+| Only `/api/now/recently-played` shows `available: false` | The token lacks the `user-read-recently-played` scope. If `/api/admin/spotify/status` lists it under `missing_scopes`, authorize again (step 10) |
 | Upload rejected with `413` | The photo is over `MAX_UPLOAD_MB`, or the markdown file is over 2 MB |
 | Requests are slow after a quiet period | Neon is waking up the database. See "Neon compute and idle time" |
 
