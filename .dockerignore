@@ -1,0 +1,14 @@
+# Secrets: never send these to the build context
+.env
+.env.*
+!.env.example
+
+# Not needed to build the server
+.git
+.gitignore
+docs
+postman
+*.md
+/server
+Dockerfile
+.dockerignore
