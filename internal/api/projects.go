@@ -39,6 +39,7 @@ type projectBody struct {
 	RepoURL     string   `json:"repo_url"`
 	DemoURL     string   `json:"demo_url"`
 	PostSlug    string   `json:"post_slug"`
+	InProgress  bool     `json:"in_progress"`
 	SortOrder   int      `json:"sort_order"`
 	Skills      []string `json:"skills"`
 }
@@ -51,6 +52,7 @@ func (b projectBody) input() (store.ProjectInput, error) {
 		RepoURL:     strings.TrimSpace(b.RepoURL),
 		DemoURL:     strings.TrimSpace(b.DemoURL),
 		PostSlug:    strings.TrimSpace(b.PostSlug),
+		InProgress:  b.InProgress,
 		SortOrder:   b.SortOrder,
 		Skills:      b.Skills,
 	}
@@ -108,6 +110,11 @@ func (s *server) createProject(c echo.Context) error {
 	if raw := c.FormValue("sort_order"); raw != "" {
 		if body.SortOrder, err = strconv.Atoi(raw); err != nil {
 			return badRequest("sort_order must be a number")
+		}
+	}
+	if raw := c.FormValue("in_progress"); raw != "" {
+		if body.InProgress, err = strconv.ParseBool(raw); err != nil {
+			return badRequest("in_progress must be true or false")
 		}
 	}
 	in, err := body.input()

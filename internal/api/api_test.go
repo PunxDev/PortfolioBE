@@ -671,3 +671,78 @@ func TestResume(t *testing.T) {
 		t.Fatal("basics should be gone")
 	}
 }
+
+func TestProjectInProgress(t *testing.T) {
+	a := newApp(t)
+
+	rec := a.project(map[string]string{"name": "Done"})
+	wantStatus(t, rec, http.StatusCreated)
+	if decode[store.Project](t, rec).InProgress {
+		t.Fatal("in_progress should default to false")
+	}
+
+	rec = a.project(map[string]string{"name": "Ongoing", "in_progress": "true"})
+	wantStatus(t, rec, http.StatusCreated)
+	p := decode[store.Project](t, rec)
+	if !p.InProgress {
+		t.Fatal("in_progress not saved on create")
+	}
+	if got := decode[store.Project](t, a.get("/api/projects/ongoing")); !got.InProgress {
+		t.Fatal("in_progress not returned publicly")
+	}
+
+	before := a.uploadCount()
+	wantStatus(t, a.project(map[string]string{"name": "Bad", "in_progress": "maybe"}), http.StatusBadRequest)
+	if a.uploadCount() != before {
+		t.Fatal("rejected project left a photo behind")
+	}
+
+	// PUT replaces all metadata, so omitting in_progress resets it.
+	rec = a.admin(http.MethodPut, fmt.Sprintf("/api/admin/projects/%d", p.ID), map[string]any{"name": "Ongoing"})
+	wantStatus(t, rec, http.StatusOK)
+	if decode[store.Project](t, rec).InProgress {
+		t.Fatal("omitted in_progress should reset to false")
+	}
+	rec = a.admin(http.MethodPut, fmt.Sprintf("/api/admin/projects/%d", p.ID), map[string]any{"name": "Ongoing", "in_progress": true})
+	wantStatus(t, rec, http.StatusOK)
+	if !decode[store.Project](t, rec).InProgress {
+		t.Fatal("in_progress not saved on update")
+	}
+	wantStatus(t, a.admin(http.MethodPut, fmt.Sprintf("/api/admin/projects/%d", p.ID), map[string]any{"name": "Ongoing", "in_progress": "yes"}), http.StatusBadRequest)
+}
+
+func TestSkillURL(t *testing.T) {
+	a := newApp(t)
+	seedSkills(t, a)
+
+	rec := a.admin(http.MethodPost, "/api/admin/skills", map[string]string{"name": "Zig", "category": "systems", "url": " https://ziglang.org "})
+	wantStatus(t, rec, http.StatusCreated)
+	zig := decode[store.Skill](t, rec)
+	if zig.URL != "https://ziglang.org" {
+		t.Fatalf("url = %q", zig.URL)
+	}
+	wantStatus(t, a.admin(http.MethodPost, "/api/admin/skills", map[string]string{"name": "Bad", "category": "systems", "url": "javascript:alert(1)"}), http.StatusBadRequest)
+
+	// The link is returned wherever the skill appears.
+	cats := decode[[]store.SkillCategory](t, a.get("/api/skills"))
+	var listed string
+	for _, sk := range cats[0].Skills {
+		if sk.Slug == "zig" {
+			listed = sk.URL
+		}
+	}
+	if listed != "https://ziglang.org" {
+		t.Fatalf("/api/skills url = %q", listed)
+	}
+	wantStatus(t, a.project(map[string]string{"name": "Engine", "skills": "zig"}), http.StatusCreated)
+	if got := decode[store.Project](t, a.get("/api/projects/engine")); len(got.Skills) != 1 || got.Skills[0].URL != "https://ziglang.org" {
+		t.Fatalf("project skills = %+v", got.Skills)
+	}
+
+	// PUT replaces the skill, so omitting url clears it.
+	rec = a.admin(http.MethodPut, fmt.Sprintf("/api/admin/skills/%d", zig.ID), map[string]string{"name": "Zig", "category": "systems"})
+	wantStatus(t, rec, http.StatusOK)
+	if got := decode[store.Skill](t, rec); got.URL != "" {
+		t.Fatalf("url not cleared: %q", got.URL)
+	}
+}

@@ -107,7 +107,7 @@ curl -X POST localhost:8080/api/admin/projects \
   -F skills="go,c-plus-plus"
 ```
 
-`name` and `photo` (JPEG, PNG, GIF or WebP) are required. `repo_url` must be an `https://github.com` or `https://codeberg.org` repository. Optional fields also include `slug` and `sort_order` (lowest first).
+`name` and `photo` (JPEG, PNG, GIF or WebP) are required. `repo_url` must be an `https://github.com` or `https://codeberg.org` repository. Optional fields also include `slug`, `sort_order` (lowest first) and `in_progress` (`true` or `false`, default `false`).
 
 - `PUT /api/admin/projects/:id` takes a JSON body using the same field names, with `skills` as an array. It replaces all metadata, so omitted fields are cleared. The slug is kept if omitted.
 - `PUT /api/admin/projects/:id/photo` replaces the photo (multipart `photo` field).
@@ -124,10 +124,10 @@ curl -X POST localhost:8080/api/admin/skill-categories \
 
 curl -X POST localhost:8080/api/admin/skills \
   -H "Authorization: Bearer $ADMIN_API_KEY" -H "Content-Type: application/json" \
-  -d '{"name": "Go", "category": "back-end"}'
+  -d '{"name": "Go", "category": "back-end", "url": "https://go.dev"}'
 ```
 
-Both also support `PUT /:id` and `DELETE /:id`. A category with skills in it cannot be deleted. Slugs spell out symbols, so `C++` becomes `c-plus-plus` and `C#` becomes `c-sharp`.
+Both also support `PUT /:id` and `DELETE /:id`. A skill's `url` is optional and must be an absolute http or https link. It is returned with the skill wherever it appears, including on projects and work history. `PUT` replaces the whole skill, so an omitted `url` is cleared. A category with skills in it cannot be deleted. Slugs spell out symbols, so `C++` becomes `c-plus-plus` and `C#` becomes `c-sharp`.
 
 ### Work history
 

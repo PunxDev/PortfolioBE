@@ -24,6 +24,7 @@ type Project struct {
 	RepoHost    string   `json:"repo_host,omitempty"`
 	DemoURL     string   `json:"demo_url,omitempty"`
 	Post        *PostRef `json:"post,omitempty"`
+	InProgress  bool     `json:"in_progress"`
 	SortOrder   int      `json:"sort_order"`
 	Skills      []Skill  `json:"skills"`
 	CreatedAt   string   `json:"created_at"`
@@ -35,11 +36,12 @@ type Project struct {
 type ProjectInput struct {
 	Slug, Name, Description, RepoURL, DemoURL, PostSlug string
 	SortOrder                                           int
+	InProgress                                          bool
 	Skills                                              []string
 }
 
 const projectSelect = `SELECT p.id, p.slug, p.name, p.description, p.photo_filename, p.repo_url, p.demo_url,
-	p.sort_order, p.created_at, p.updated_at, po.slug, po.title, po.published
+	p.in_progress, p.sort_order, p.created_at, p.updated_at, po.slug, po.title, po.published
 	FROM projects p LEFT JOIN posts po ON po.id = p.post_id `
 
 func scanProject(row interface{ Scan(...any) error }, includeDrafts bool) (Project, error) {
@@ -47,7 +49,7 @@ func scanProject(row interface{ Scan(...any) error }, includeDrafts bool) (Proje
 	var postSlug, postTitle sql.NullString
 	var postPublished sql.NullBool
 	if err := row.Scan(&p.ID, &p.Slug, &p.Name, &p.Description, &p.photoFilename, &p.RepoURL, &p.DemoURL,
-		&p.SortOrder, textTime{&p.CreatedAt}, textTime{&p.UpdatedAt}, &postSlug, &postTitle, &postPublished); err != nil {
+		&p.InProgress, &p.SortOrder, textTime{&p.CreatedAt}, textTime{&p.UpdatedAt}, &postSlug, &postTitle, &postPublished); err != nil {
 		return p, err
 	}
 	p.PhotoURL = "/uploads/" + p.photoFilename
@@ -80,9 +82,9 @@ func (s *Store) CreateProject(ctx context.Context, in ProjectInput, photoFilenam
 		}
 		ts := now()
 		err = tx.QueryRowContext(ctx, `INSERT INTO projects
-			(slug, name, description, photo_filename, repo_url, demo_url, post_id, sort_order, created_at, updated_at)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9) RETURNING id`,
-			in.Slug, in.Name, in.Description, photoFilename, in.RepoURL, in.DemoURL, postID, in.SortOrder, ts).Scan(&id)
+			(slug, name, description, photo_filename, repo_url, demo_url, post_id, in_progress, sort_order, created_at, updated_at)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $10) RETURNING id`,
+			in.Slug, in.Name, in.Description, photoFilename, in.RepoURL, in.DemoURL, postID, in.InProgress, in.SortOrder, ts).Scan(&id)
 		if err != nil {
 			return err
 		}
@@ -102,8 +104,8 @@ func (s *Store) UpdateProject(ctx context.Context, id int64, in ProjectInput) (P
 			return err
 		}
 		res, err := tx.ExecContext(ctx, `UPDATE projects SET slug = COALESCE(NULLIF($1, ''), slug), name = $2, description = $3,
-			repo_url = $4, demo_url = $5, post_id = $6, sort_order = $7, updated_at = $8 WHERE id = $9`,
-			in.Slug, in.Name, in.Description, in.RepoURL, in.DemoURL, postID, in.SortOrder, now(), id)
+			repo_url = $4, demo_url = $5, post_id = $6, in_progress = $7, sort_order = $8, updated_at = $9 WHERE id = $10`,
+			in.Slug, in.Name, in.Description, in.RepoURL, in.DemoURL, postID, in.InProgress, in.SortOrder, now(), id)
 		if err != nil {
 			return err
 		}

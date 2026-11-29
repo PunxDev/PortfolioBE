@@ -17,6 +17,7 @@ type categoryBody struct {
 type skillBody struct {
 	Name     string `json:"name"`
 	Category string `json:"category"` // category slug
+	URL      string `json:"url"`
 }
 
 func (s *server) listSkills(c echo.Context) error {
@@ -90,6 +91,12 @@ func bindSkill(c echo.Context) (skillBody, error) {
 	if b.Category == "" {
 		return b, badRequest("category is required")
 	}
+	b.URL = strings.TrimSpace(b.URL)
+	if b.URL != "" {
+		if err := store.ValidateWebURL(b.URL); err != nil {
+			return b, badRequest("url " + err.Error())
+		}
+	}
 	return b, nil
 }
 
@@ -98,7 +105,7 @@ func (s *server) createSkill(c echo.Context) error {
 	if err != nil {
 		return err
 	}
-	skill, err := s.Store.CreateSkill(c.Request().Context(), b.Name, b.Category)
+	skill, err := s.Store.CreateSkill(c.Request().Context(), b.Name, b.Category, b.URL)
 	if err != nil {
 		return storeError(err)
 	}
@@ -114,7 +121,7 @@ func (s *server) updateSkill(c echo.Context) error {
 	if err != nil {
 		return err
 	}
-	skill, err := s.Store.UpdateSkill(c.Request().Context(), id, b.Name, b.Category)
+	skill, err := s.Store.UpdateSkill(c.Request().Context(), id, b.Name, b.Category, b.URL)
 	if err != nil {
 		return storeError(err)
 	}

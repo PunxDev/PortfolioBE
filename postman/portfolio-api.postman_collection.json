@@ -383,7 +383,8 @@
                   "pm.test('Status is 201', () => pm.response.to.have.status(201));",
                   "const body = pm.response.json();",
                   "pm.collectionVariables.set('skillId', body.id);",
-                  "pm.collectionVariables.set('skillSlug', body.slug);"
+                  "pm.collectionVariables.set('skillSlug', body.slug);",
+                  "pm.test(\"URL is saved\", () => { pm.expect(body.url).to.eql('https://example.com/skill'); });"
                 ]
               }
             }
@@ -410,7 +411,7 @@
             "description": "`category` is a category slug.",
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"name\": \"Postman Skill {{runId}}\",\n  \"category\": \"{{categorySlug}}\"\n}",
+              "raw": "{\n  \"name\": \"Postman Skill {{runId}}\",\n  \"category\": \"{{categorySlug}}\",\n  \"url\": \"https://example.com/skill\"\n}",
               "options": {
                 "raw": {
                   "language": "json"
@@ -431,7 +432,8 @@
                   "pm.test('Status is 200', () => pm.response.to.have.status(200));",
                   "const body = pm.response.json();",
                   "pm.collectionVariables.set('skillSlug', body.slug);",
-                  "pm.test(\"Symbols are spelled out in the slug\", () => { pm.expect(body.slug).to.include('c-plus-plus'); });"
+                  "pm.test(\"Symbols are spelled out in the slug\", () => { pm.expect(body.slug).to.include('c-plus-plus'); });",
+                  "pm.test(\"URL is replaced\", () => { pm.expect(body.url).to.eql('https://example.com/skill-updated'); });"
                 ]
               }
             }
@@ -459,7 +461,7 @@
             "description": "Renaming a skill also changes its slug.",
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"name\": \"Postman Skill C++ {{runId}}\",\n  \"category\": \"{{categorySlug}}\"\n}",
+              "raw": "{\n  \"name\": \"Postman Skill C++ {{runId}}\",\n  \"category\": \"{{categorySlug}}\",\n  \"url\": \"https://example.com/skill-updated\"\n}",
               "options": {
                 "raw": {
                   "language": "json"
@@ -1092,6 +1094,7 @@
                   "pm.collectionVariables.set('projectId', body.id);",
                   "pm.collectionVariables.set('projectSlug', body.slug);",
                   "pm.collectionVariables.set('photoPath', body.photo_url.slice(1));",
+                  "pm.test(\"In progress is saved\", () => { pm.expect(body.in_progress).to.eql(true); });",
                   "pm.test(\"Repo host is detected\", () => { pm.expect(body.repo_host).to.eql('codeberg'); });",
                   "pm.test(\"Links the post\", () => { pm.expect(body.post.path).to.eql('/blog/' + pm.collectionVariables.get('postSlug')); });",
                   "pm.test(\"Has the skill\", () => { pm.expect(body.skills.map(s => s.slug)).to.include(pm.collectionVariables.get('skillSlug')); });"
@@ -1156,6 +1159,11 @@
                   "key": "sort_order",
                   "value": "99",
                   "type": "text"
+                },
+                {
+                  "key": "in_progress",
+                  "value": "true",
+                  "type": "text"
                 }
               ]
             }
@@ -1174,7 +1182,8 @@
                   "const body = pm.response.json();",
                   "pm.test(\"Repo host changed\", () => { pm.expect(body.repo_host).to.eql('github'); });",
                   "pm.test(\"Slug and photo are kept\", () => { pm.expect(body.slug).to.eql(pm.collectionVariables.get('projectSlug')); pm.expect(body.photo_url).to.eql('/' + pm.collectionVariables.get('photoPath')); });",
-                  "pm.test(\"Blank demo_url is cleared\", () => { pm.expect(body).to.not.have.property('demo_url'); });"
+                  "pm.test(\"Blank demo_url is cleared\", () => { pm.expect(body).to.not.have.property('demo_url'); });",
+                  "pm.test(\"In progress is cleared\", () => { pm.expect(body.in_progress).to.eql(false); });"
                 ]
               }
             }
@@ -1202,7 +1211,7 @@
             "description": "Replaces all metadata, so omitted fields are cleared. The slug is kept if omitted, and the photo is kept.",
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"name\": \"Postman Project {{runId}} Updated\",\n  \"description\": \"Updated by the Postman collection\",\n  \"repo_url\": \"https://github.com/example/postman-project\",\n  \"demo_url\": \"\",\n  \"post_slug\": \"{{postSlug}}\",\n  \"sort_order\": 98,\n  \"skills\": [\n    \"{{skillSlug}}\"\n  ]\n}",
+              "raw": "{\n  \"name\": \"Postman Project {{runId}} Updated\",\n  \"description\": \"Updated by the Postman collection\",\n  \"repo_url\": \"https://github.com/example/postman-project\",\n  \"demo_url\": \"\",\n  \"post_slug\": \"{{postSlug}}\",\n  \"sort_order\": 98,\n  \"in_progress\": false,\n  \"skills\": [\n    \"{{skillSlug}}\"\n  ]\n}",
               "options": {
                 "raw": {
                   "language": "json"
